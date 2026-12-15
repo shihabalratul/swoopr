@@ -1,0 +1,11 @@
+spike/venv/
+spike/cargo/
+spike/target/
+spike/cache/
+spike/models/
+spike/tmp/
+.venv/
+__pycache__/
+*.pyc
+.cache/
+models/
