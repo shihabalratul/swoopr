@@ -16,3 +16,4 @@ spike/
 # Private (owner-only, never public)
 CLAUDE.md
 docs/
+.venv/

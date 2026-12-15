@@ -1,0 +1,155 @@
+"""Shared data contracts used by every Swoopr module.
+
+Keep this file dependency-free (stdlib + pydantic only). Every backend talks in these types.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+# --------------------------------------------------------------------------- desktop
+
+
+@dataclass(frozen=True)
+class Rect:
+    x: int
+    y: int
+    w: int
+    h: int
+
+    @property
+    def center(self) -> tuple[int, int]:
+        return (self.x + self.w // 2, self.y + self.h // 2)
+
+
+@dataclass(frozen=True)
+class Element:
+    """One accessible node. ``id`` is stable across snapshots (hash of role+name path)."""
+
+    id: str  # e.g. "e7" — stable short id shown to models
+    role: str  # "button", "entry", "list-item", ...
+    name: str | None = None
+    text: str | None = None  # current value / text content (truncated)
+    states: frozenset[str] = frozenset()  # {"focused","selected","checked","disabled","expanded",...}
+    actions: tuple[str, ...] = ()
+    bounds: Rect | None = None
+    depth: int = 0
+    backend_ref: Any = None  # opaque handle for the backend (CUL element_index, AT-SPI object)
+
+
+def stable_id(path: list[tuple[str, str | None]], salt: str = "") -> str:
+    """Short id from the role/name path from the window root. Same path → same id."""
+    h = hashlib.blake2s(repr((salt, path)).encode(), digest_size=4).hexdigest()
+    return "e" + h[:6]
+
+
+@dataclass
+class Snapshot:
+    id: str  # unique per capture
+    app: str | None  # app id / name
+    window: str | None  # window title
+    elements: list[Element] = field(default_factory=list)
+    focused: str | None = None  # element id with focus
+    truncated: bool = False
+    captured_ms: float = 0.0  # time it took to capture
+
+    def get(self, element_id: str) -> Element | None:
+        for e in self.elements:
+            if e.id == element_id:
+                return e
+        return None
+
+    def to_prompt(self, max_chars: int = 6000) -> str:
+        """Token-lean one-line-per-node format (docs/research/03-brain.md §3.1)."""
+        head = f'app={self.app or "?"} win="{self.window or ""}"'
+        if self.focused:
+            head += f" focus={self.focused}"
+        lines = [head]
+        for e in self.elements:
+            s = "  " * min(e.depth, 6) + f"{e.id} {e.role}"
+            if e.name:
+                s += f' "{e.name[:60]}"'
+            if e.text and e.text != e.name:
+                s += f' ="{e.text[:40]}"'
+            flags = sorted(e.states & {"selected", "checked", "disabled", "expanded", "focused", "on"})
+            if flags:
+                s += " [" + "] [".join(flags) + "]"
+            lines.append(s)
+        out = "\n".join(lines)
+        if len(out) > max_chars:
+            out = out[:max_chars].rsplit("\n", 1)[0] + "\n… (truncated)"
+        return out
+
+
+@dataclass
+class ActionResult:
+    ok: bool
+    detail: str = ""
+    route: str | None = None  # which input backend was used
+    snapshot: Snapshot | None = None  # post-action observation if requested
+    latency_ms: float = 0.0
+
+
+@dataclass
+class Image:
+    data: bytes
+    width: int
+    height: int
+    mime: str = "image/jpeg"
+
+
+# --------------------------------------------------------------------------- plans
+
+Action = Literal[
+    "launch", "open", "shortcut",  # direct actions: never need a model
+    "click", "double_click", "right_click", "type", "key", "scroll", "set_value",
+    "wait_for", "ask", "say",
+]
+DIRECT_ACTIONS = frozenset({"launch", "open", "shortcut"})
+
+
+class Cond(BaseModel):
+    """Locally checkable condition over a Snapshot. All given fields must hold."""
+
+    window: str | None = None  # regex on window title
+    focus: str | None = None  # element id that must have focus
+    exists: str | None = None  # 'role ~ "name"' pattern or element id
+    absent: str | None = None
+    value: dict[str, str] | None = None  # element id -> expected text (substring)
+    changed: bool | None = None  # anything changed vs before
+
+
+class Step(BaseModel):
+    id: int
+    do: Action
+    target: str | None = None  # element id
+    text: str | None = None
+    keys: str | None = None  # "ctrl+l", "Return"
+    app: str | None = None
+    uri: str | None = None
+    pre: Cond | None = None
+    expect: Cond | None = None
+    risk: Literal["low", "medium", "high"] = "low"
+
+
+class Done(BaseModel):
+    done: Literal[True] = True
+    say: str | None = None
+
+
+class Mismatch(BaseModel):
+    step_id: int
+    reason: str
+    observed: str = ""
+
+
+class StepResult(BaseModel):
+    step: Step
+    ok: bool
+    detail: str = ""
+    timings_ms: dict[str, float] = Field(default_factory=dict)
+    mismatch: Mismatch | None = None

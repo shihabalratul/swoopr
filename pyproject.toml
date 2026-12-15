@@ -1,0 +1,54 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "swoopr"
+version = "0.1.0.dev0"
+description = "Talk to your Linux desktop: fast voice/text computer-use agent for any distro and any OpenAI-compatible model, with an MCP server"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+keywords = ["mcp", "computer-use", "accessibility", "at-spi", "linux", "voice", "agent"]
+classifiers = ["Operating System :: POSIX :: Linux", "Programming Language :: Python :: 3", "Topic :: Desktop Environment"]
+dependencies = [
+  "mcp>=2,<3",
+  "pydantic>=2.7",
+  "httpx[http2]>=0.27",
+  "anyio>=4",
+  "platformdirs>=4",
+]
+
+[project.optional-dependencies]
+gi = ["PyGObject>=3.50"]
+voice = ["sounddevice>=0.5", "numpy>=1.26", "onnxruntime>=1.18"]
+whisper = ["faster-whisper>=1.0"]
+all = ["swoopr[gi,voice,whisper]"]
+
+[project.scripts]
+swoopr = "swoopr.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-timeout>=2.3", "ruff>=0.8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/swoopr"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers -m 'not desktop and not live_llm and not slow'"
+asyncio_mode = "auto"
+timeout = 60
+markers = [
+  "desktop: needs a running display + AT-SPI bus",
+  "live_llm: calls a real model API (costs money)",
+  "slow: downloads models or runs heavy inference",
+]
