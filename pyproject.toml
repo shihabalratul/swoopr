@@ -21,7 +21,7 @@ dependencies = [
 
 [project.optional-dependencies]
 gi = ["PyGObject>=3.50"]
-voice = ["sounddevice>=0.5", "numpy>=1.26", "onnxruntime>=1.18"]
+voice = ["sounddevice>=0.5", "numpy>=1.26", "onnxruntime>=1.18", "moonshine-voice==0.1.6", "websockets>=14"]
 whisper = ["faster-whisper>=1.0"]
 all = ["swoopr[gi,voice,whisper]"]
 
