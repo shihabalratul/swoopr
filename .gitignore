@@ -9,3 +9,5 @@ __pycache__/
 *.pyc
 .cache/
 models/
+spike/
+!spike/RESULTS.md
