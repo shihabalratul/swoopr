@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "swoopr": { "command": "/home/USER/.local/bin/swoopr", "args": ["mcp"], "timeout": 300000, "trust": false }
+  }
+}

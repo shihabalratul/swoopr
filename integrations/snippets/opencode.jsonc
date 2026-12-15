@@ -1,0 +1,13 @@
+// opencode.json (project) or ~/.config/opencode/opencode.json. Or run: opencode mcp add
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "swoopr": {
+        "type": "local",
+        "command": ["/home/USER/.local/bin/swoopr", "mcp"],
+        "timeout": { "startup": 20000, "execution": 300000 }
+      }
+    }
+  }
+}

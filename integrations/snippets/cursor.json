@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "swoopr": { "type": "stdio", "command": "/home/USER/.local/bin/swoopr", "args": ["mcp"] }
+  }
+}

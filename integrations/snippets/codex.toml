@@ -1,0 +1,9 @@
+# ~/.codex/config.toml  (replace the path: `command -v swoopr`)
+[mcp_servers.swoopr]
+command = "/home/USER/.local/bin/swoopr"
+args = ["mcp"]
+# Codex scrubs the env of MCP children; forward the desktop session.
+env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR",
+            "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "XAUTHORITY", "SWOOPR_CONFIG"]
+startup_timeout_sec = 20
+tool_timeout_sec = 300

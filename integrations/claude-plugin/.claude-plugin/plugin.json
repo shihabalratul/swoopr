@@ -1,0 +1,13 @@
+{
+  "name": "swoopr",
+  "version": "0.1.0",
+  "description": "Operate the Linux desktop through accessibility APIs (voice/text agent)",
+  "author": { "name": "Swoopr contributors" },
+  "license": "Apache-2.0",
+  "userConfig": {
+    "confirm_destructive": {
+      "type": "boolean", "title": "Confirm destructive actions",
+      "description": "Ask before send/delete/pay", "default": true
+    }
+  }
+}

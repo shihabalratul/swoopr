@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "swoopr": {
+      "command": "swoopr",
+      "args": ["mcp"],
+      "env": { "SWOOPR_CONFIRM_DESTRUCTIVE": "${user_config.confirm_destructive}" }
+    }
+  }
+}
