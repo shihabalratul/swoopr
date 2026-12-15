@@ -11,3 +11,8 @@ __pycache__/
 models/
 spike/
 !spike/RESULTS.md
+.env
+
+# Private (owner-only, never public)
+CLAUDE.md
+docs/
