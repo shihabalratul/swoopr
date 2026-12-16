@@ -1,0 +1,373 @@
+"""Agent: replay -> direct-action fast path -> streamed plan with concurrent execute+verify."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import os
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from swoopr.brain.decision import LazyDecider
+from swoopr.brain.executor import REASON_DECLINED, REASON_REFUSED, ConfirmFn, Executor
+from swoopr.brain.llm import LLM, Ledger
+from swoopr.brain.planner import Planner
+from swoopr.brain.replay import ReplayCache
+from swoopr.brain.safety import SafetyPolicy
+from swoopr.brain.verifier import Verifier
+from swoopr.desktop.base import Desktop
+from swoopr.types import Done, Mismatch, Snapshot, Step, StepResult
+
+EventFn = Callable[[dict[str, Any]], Any]
+
+_MODS = {
+    "ctrl": "ctrl",
+    "control": "ctrl",
+    "alt": "alt",
+    "shift": "shift",
+    "super": "super",
+    "meta": "super",
+    "win": "super",
+}
+_NAMED = {
+    "enter": "Return",
+    "return": "Return",
+    "esc": "Escape",
+    "escape": "Escape",
+    "tab": "Tab",
+    "space": "space",
+    "backspace": "BackSpace",
+    "delete": "Delete",
+    "home": "Home",
+    "end": "End",
+    "up": "Up",
+    "down": "Down",
+    "left": "Left",
+    "right": "Right",
+    "pageup": "Page_Up",
+    "pagedown": "Page_Down",
+} | {f"f{i}": f"F{i}" for i in range(1, 13)}
+_OPEN_RE = re.compile(
+    r"^(?:please\s+)?(open|launch|start|run)\s+(?:up\s+)?(?:the\s+)?(.+?)"
+    r"(?:\s+(?:app|application|program))?\s*[.!]?$",
+    re.I,
+)
+_PRESS_RE = re.compile(r"^(?:please\s+)?(?:press|hit)\s+(.+?)\s*[.!]?$", re.I)
+_CONJ = {"and", "then", "in", "on", "with", "for", "to", "that", "which", "so", "from", "at", "my"}
+_URL_RE = re.compile(
+    r"^(?:[a-z][a-z0-9+.-]*://|mailto:)\S+$|^www\.\S+$"
+    r"|^[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:/\S*)?$",
+    re.I,
+)
+
+
+def parse_direct(goal: str) -> Step | None:
+    """Goals that map to one launch/open/shortcut action need no model at all."""
+    g = goal.strip()
+    m = _PRESS_RE.match(g)
+    if m:
+        toks = [t for t in re.split(r"[\s+]+", m.group(1).lower()) if t and t != "plus"]
+        if toks and all(t in _MODS for t in toks[:-1]):
+            last = toks[-1]
+            key = _NAMED.get(last) or (last if len(last) == 1 else None)
+            if key and (len(toks) > 1 or key in _NAMED.values()):
+                combo = "+".join([_MODS[t] for t in toks[:-1]] + [key])
+                return Step(id=1, do="shortcut", keys=combo)
+        return None
+    m = _OPEN_RE.match(g)
+    if not m:
+        return None
+    arg = m.group(2).strip().strip("\"'")
+    words = arg.split()
+    if not words or any(w.lower() in _CONJ for w in words):
+        return None
+    if len(words) == 1 and (arg.startswith(("/", "~/", "./")) or _URL_RE.match(arg)):
+        uri = os.path.expanduser(arg)
+        if uri.startswith("www.") or re.match(r"^[\w-]+(\.[\w-]+)*\.[a-z]{2,}(/\S*)?$", uri, re.I):
+            uri = "https://" + uri
+        return Step(id=1, do="open", uri=uri)
+    if len(words) > 3:
+        return None
+    return Step(id=1, do="launch", app=arg)
+
+
+@dataclass
+class RunResult:
+    ok: bool
+    say: str | None = None
+    route: str = "plan"  # "replay" | "direct" | "plan"
+    steps: list[StepResult] = field(default_factory=list)
+    replans: int = 0
+    timings_ms: dict[str, float] = field(default_factory=dict)
+    usage: dict[str, Any] = field(default_factory=dict)
+    error: str | None = None
+    recorded: bool = False
+
+
+class Agent:
+    def __init__(
+        self,
+        desktop: Desktop,
+        planner_llm: LLM,
+        executor_llm: LLM | None = None,
+        *,
+        confirm: ConfirmFn | None = None,
+        on_event: EventFn | None = None,
+        replay: ReplayCache | None = None,
+        max_replans: int = 3,
+        max_rounds: int = 6,
+        max_actions: int = 40,
+        expect_wait_ms: int = 800,
+    ):
+        self.desktop = desktop
+        self.planner_llm = planner_llm
+        self.executor_llm = executor_llm or planner_llm
+        self.planner = Planner(planner_llm)
+        self.executor = Executor(
+            desktop,
+            LazyDecider(self.executor_llm),
+            verifier=Verifier(),
+            policy=SafetyPolicy(),
+            confirm=confirm,
+            expect_wait_ms=expect_wait_ms,
+        )
+        self.replay = replay if replay is not None else ReplayCache()
+        self.on_event = on_event
+        self.max_replans = max_replans
+        self.max_rounds = max_rounds
+        self.max_actions = max_actions
+
+    async def _emit(self, type_: str, **data: Any) -> None:
+        if self.on_event is None:
+            return
+        r = self.on_event({"type": type_, **data})
+        if inspect.isawaitable(r):
+            await r
+
+    def _ledgers(self) -> list[Ledger]:
+        ls = [self.planner_llm.ledger]
+        if self.executor_llm.ledger is not ls[0]:
+            ls.append(self.executor_llm.ledger)
+        return ls
+
+    # ------------------------------------------------------------------ run
+    async def run(self, goal: str) -> RunResult:
+        t_start = time.perf_counter()
+        marks = [(lg, len(lg.records)) for lg in self._ledgers()]
+        res = RunResult(ok=False)
+        tm = res.timings_ms
+        try:
+            await self._run(goal, res, t_start)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # LLM / desktop failures end the run, never crash the caller
+            res.ok, res.error = False, f"{type(e).__name__}: {e}"
+        tm["total"] = (time.perf_counter() - t_start) * 1000
+        for key in ("snapshot", "resolve", "act", "verify"):
+            tm[key] = tm.get(key, 0.0) + sum(r.timings_ms.get(key, 0.0) for r in res.steps)
+        pt = ct = 0
+        cost = 0.0
+        calls = 0
+        for lg, n in marks:
+            for u in lg.records[n:]:
+                pt, ct, cost, calls = (
+                    pt + u.prompt_tokens,
+                    ct + u.completion_tokens,
+                    cost + u.cost,
+                    calls + 1,
+                )
+        res.usage = {
+            "calls": calls,
+            "prompt_tokens": pt,
+            "completion_tokens": ct,
+            "cost_usd": round(cost, 6),
+        }
+        await self._emit("finished", ok=res.ok, say=res.say, error=res.error, route=res.route)
+        return res
+
+    async def _run(self, goal: str, res: RunResult, t_start: float) -> None:
+        ex, tm = self.executor, res.timings_ms
+        ex.goal = goal
+        ex.remap.clear()
+        t = time.perf_counter()
+        snap0 = await self.desktop.snapshot()
+        tm["first_snapshot"] = (time.perf_counter() - t) * 1000
+        ex.remember(snap0)
+        app = snap0.app
+        history: list[StepResult] = []
+        failure: Mismatch | None = None
+        replay_from: int | None = None
+
+        # 1. replay
+        t = time.perf_counter()
+        recipe = self.replay.lookup(goal, app)
+        tm["replay_lookup"] = (time.perf_counter() - t) * 1000
+        if recipe is not None:
+            await self._emit("route", route="replay", steps=len(recipe.steps))
+            healed = False
+            for i, rs in enumerate(recipe.steps):
+                if rs.desc and rs.step.target:
+                    ex.known[rs.step.target] = rs.desc
+                r = await ex.run_step(rs.step)
+                res.steps.append(r)
+                await self._emit("step", result=r)
+                if r.ok:
+                    history.append(r)
+                    healed = healed or r.step.target != rs.step.target
+                    continue
+                if self._abort(r, res):
+                    return
+                self.replay.demote(goal, app)
+                failure, replay_from = r.mismatch, i
+                history.append(r)
+                break
+            else:
+                res.ok, res.route, res.say = True, "replay", recipe.say
+                self.replay.mark_hit(goal, app)
+                if healed:
+                    self.replay.patch(goal, app, 0, history, ex.known)
+                return
+
+        # 2. direct-action fast path
+        if recipe is None:
+            step = parse_direct(goal)
+            if step is not None:
+                await self._emit("route", route="direct")
+                r = await ex.run_step(step)
+                res.steps.append(r)
+                await self._emit("step", result=r)
+                if r.ok:
+                    res.ok, res.route, res.say = True, "direct", "Done."
+                    return
+                if self._abort(r, res):
+                    return
+
+        # 3. streamed plan
+        res.route = "plan"
+        rounds = 0
+        while True:
+            t = time.perf_counter()
+            snap = await self.desktop.snapshot()
+            tm["snapshot_plan"] = tm.get("snapshot_plan", 0.0) + (time.perf_counter() - t) * 1000
+            ex.remember(snap)
+            await self._emit("route", route="plan", round=rounds, replans=res.replans)
+            outcome = await self._plan_round(goal, snap, history, failure, res)
+            kind = outcome[0]
+            if kind == "done":
+                res.ok, res.say = True, outcome[1]
+                self._record(goal, app, history, replay_from, res)
+                return
+            if kind == "abort":
+                return
+            if kind == "mismatch":
+                res.replans += 1
+                if res.replans > self.max_replans:
+                    res.error = f"gave up after {self.max_replans} replans: {outcome[1].reason}"
+                    return
+                failure = outcome[1]
+                await self._emit("replan", mismatch=failure, n=res.replans)
+            else:  # exhausted: plan was a prefix, ask for the continuation
+                failure = None
+                rounds += 1
+                if rounds >= self.max_rounds:
+                    res.error = "plan did not finish within the round limit"
+                    return
+            if len([r for r in history if r.ok]) >= self.max_actions:
+                res.error = "action limit reached"
+                return
+
+    def _abort(self, r: StepResult, res: RunResult) -> bool:
+        reason = r.mismatch.reason if r.mismatch else r.detail
+        if reason.startswith((REASON_DECLINED, REASON_REFUSED)):
+            res.ok, res.error = False, reason
+            return True
+        return False
+
+    def _record(
+        self,
+        goal: str,
+        app: str | None,
+        history: list[StepResult],
+        replay_from: int | None,
+        res: RunResult,
+    ) -> None:
+        ok_steps = [r for r in history if r.ok]
+        if replay_from is not None:
+            rec = self.replay.patch(
+                goal, app, replay_from, history[replay_from:], self.executor.known
+            )
+        else:
+            rec = None
+        if rec is None:
+            rec = self.replay.record(goal, app, ok_steps, self.executor.known, res.say)
+        res.recorded = rec is not None
+
+    async def _plan_round(
+        self,
+        goal: str,
+        snap: Snapshot,
+        history: list[StepResult],
+        failure: Mismatch | None,
+        res: RunResult,
+    ) -> tuple:
+        tm = res.timings_ms
+        q: asyncio.Queue = asyncio.Queue()
+        t_plan = time.perf_counter()
+
+        async def produce() -> None:
+            gen = self.planner.plan(goal, snap, history, failure)
+            try:
+                async for item in gen:
+                    await q.put(item)
+                await q.put(None)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                await q.put(e)
+            finally:
+                await gen.aclose()
+                tm["plan_total"] = tm.get("plan_total", 0.0) + (time.perf_counter() - t_plan) * 1000
+
+        task = asyncio.create_task(produce())
+        first = True
+        use_snap = True
+        try:
+            while True:
+                item = await q.get()
+                if first:
+                    tm["plan_first_step"] = (
+                        tm.get("plan_first_step", 0.0) + (time.perf_counter() - t_plan) * 1000
+                    )
+                    first = False
+                if item is None:
+                    return ("exhausted",)
+                if isinstance(item, Exception):
+                    res.error = f"planner error: {item}"
+                    return ("abort",)
+                if isinstance(item, Done):
+                    await self._emit("say", text=item.say)
+                    # let the stream drain briefly so its usage chunk is booked (best effort)
+                    await asyncio.wait({task}, timeout=0.3)
+                    return ("done", item.say)
+                step: Step = item
+                await self._emit("plan_step", step=step)
+                r = await self.executor.run_step(step, snap if use_snap else None)
+                use_snap = False
+                res.steps.append(r)
+                history.append(r)
+                await self._emit("step", result=r)
+                if step.do in {"say", "ask"} and r.ok:
+                    await self._emit(step.do, text=step.text)
+                if not r.ok:
+                    if self._abort(r, res):
+                        return ("abort",)
+                    return ("mismatch", r.mismatch or Mismatch(step_id=step.id, reason=r.detail))
+                if len([x for x in history if x.ok]) >= self.max_actions:
+                    res.error = "action limit reached"
+                    return ("abort",)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

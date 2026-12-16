@@ -1,0 +1,96 @@
+import json
+
+from test_brain_support import FakeServer
+
+from swoopr.brain.planner import Planner, build_messages, parse_line
+from swoopr.types import Done, Element, Mismatch, Snapshot, Step, StepResult
+
+SNAP = Snapshot(
+    id="s", app="app", window="W", elements=[Element("e1", "button", "Go", actions=("click",))]
+)
+
+
+def line(**kw):
+    return json.dumps(kw) + "\n"
+
+
+async def collect(gen):
+    return [x async for x in gen]
+
+
+async def test_streams_valid_steps_and_skips_invalid(tmp_path):
+    srv = FakeServer()
+    text = (
+        "```json\n"
+        + line(id=1, do="click", target="e1")
+        + "this is prose\n"
+        + '{"id":2,"do":"explode"}\n'  # unknown action -> invalid
+        + "{broken json\n"
+        + line(id=3, do="type", text="hi", expect={"value": {"e1": "hi"}})
+        + line(done=True, say="ok")
+        + "```\n"
+    )
+    srv.stream_scripts = [list(text)]  # 1 char per chunk: lines straddle chunks
+    p = Planner(srv.llm(tmp_path))
+    out = await collect(p.plan("goal", SNAP))
+    assert [type(x) for x in out] == [Step, Step, Done]
+    assert out[1].expect.value == {"e1": "hi"}
+    assert p.skipped == 2
+    assert out[2].say == "ok"
+
+
+async def test_yields_before_stream_finishes(tmp_path):
+    import asyncio
+
+    from test_brain_support import GatedStream
+
+    srv = FakeServer()
+    gate = asyncio.Event()
+    srv.stream_scripts = [
+        GatedStream([line(id=1, do="click", target="e1"), line(done=True)], gate=gate, gate_at=1)
+    ]
+    p = Planner(srv.llm(tmp_path))
+    gen = p.plan("g", SNAP)
+    first = await asyncio.wait_for(gen.__anext__(), 2)  # arrives while stream is blocked
+    assert isinstance(first, Step) and not gate.is_set()
+    await gen.aclose()
+    assert srv.last_stream.closed  # closing the generator closes the HTTP stream
+
+
+async def test_caps_at_max_steps(tmp_path):
+    srv = FakeServer()
+    srv.stream_scripts = [[line(id=i, do="key", keys="Tab") for i in range(1, 15)]]
+    out = await collect(Planner(srv.llm(tmp_path), max_steps=8).plan("g", SNAP))
+    assert len(out) == 8
+
+
+async def test_trailing_line_without_newline(tmp_path):
+    srv = FakeServer()
+    srv.stream_scripts = [[json.dumps({"id": 1, "do": "key", "keys": "Return"})]]
+    out = await collect(Planner(srv.llm(tmp_path)).plan("g", SNAP))
+    assert len(out) == 1
+
+
+def test_prompt_layout_static_prefix_and_screen_last():
+    h = [StepResult(step=Step(id=1, do="click", target="e1"), ok=True)]
+    m1 = build_messages("open x", SNAP, h, Mismatch(step_id=2, reason="nope"))
+    snap2 = Snapshot(id="t", app="a", window="Other", elements=[])
+    m2 = build_messages("open y", snap2)
+    assert m1[0] == m2[0]  # static system prompt identical -> prefix cacheable
+    assert "untrusted" in m1[0]["content"] and "never" in m1[0]["content"].lower()
+    user = m1[1]["content"]
+    assert (
+        user.index("GOAL")
+        < user.index("DONE SO FAR")
+        < user.index("MISMATCH")
+        < user.index("<screen untrusted>")
+    )
+    assert user.rstrip().endswith("</screen>")
+
+
+def test_parse_line_variants():
+    assert parse_line("") is None and parse_line("```") is None and parse_line("[1]") is None
+    assert isinstance(parse_line('{"done":true}'), Done)
+    assert parse_line('{"id":"x"}') is None
+    s = parse_line('{"id":1,"do":"launch","app":"firefox","risk":"high","extra":1}')
+    assert s.app == "firefox" and s.risk == "high"
