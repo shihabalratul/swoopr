@@ -123,6 +123,9 @@ class CulDesktop:
             self._ready.set()
 
     async def close(self) -> None:
+        cap = getattr(self, "_cap", None)
+        if cap is not None:
+            await cap.close()
         self._stop.set()
         if self._runner:
             with contextlib.suppress(Exception):
@@ -457,7 +460,30 @@ class CulDesktop:
 
         return await asyncio.to_thread(launcher.open_uri, uri)
 
+    def _capture(self):
+        """Silent screen-cast capture (approve once, no flash) unless disabled; None = use CUL."""
+        mode = os.environ.get("SWOOPR_CAPTURE", "auto").lower()
+        if mode == "portal" or (mode == "auto" and os.environ.get("XDG_SESSION_TYPE") != "wayland"):
+            return None
+        if getattr(self, "_cap", None) is None:
+            from swoopr.desktop.capture import ScreencastCapture
+
+            self._cap = ScreencastCapture()
+        return self._cap
+
     async def screenshot(self, *, window_only: bool = True, max_width: int = 1280) -> Image:
+        cap = self._capture()
+        if cap is not None:
+            from swoopr.desktop.capture import CaptureError
+
+            try:
+                img = await cap.grab(max_width=max_width)
+                self._shot = {"window_id": None, "origin": (0, 0), "relative": False}
+                return img
+            except CaptureError:
+                if os.environ.get("SWOOPR_CAPTURE", "auto").lower() == "screencast":
+                    raise
+                # fall back to the portal screenshot (may flash) below
         args: dict[str, Any] = {"max_width": max_width, "format": "jpeg", "quality": 80}
         if window_only:
             fw = await self._focused_window()
