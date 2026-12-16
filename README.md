@@ -1,6 +1,6 @@
 # Swoopr
 
-**Talk to your Linux desktop.** Swoopr is an open-source, voice-first computer-use agent for **any Linux distro** and **any OpenAI-compatible model**. Say (or type) what you want; Swoopr reads the screen through the accessibility tree and does it — fast.
+**The open-source alternative to OpenAI Skydive, for Linux.** **Talk to your Linux desktop.** Swoopr is an open-source, voice-first computer-use agent for **any Linux distro** and **any OpenAI-compatible model**. Say (or type) what you want; Swoopr reads the screen through the accessibility tree and does it — fast.
 
 > Status: **early alpha (v0.1.0.dev0)**. Core pieces work and are tested; expect rough edges.
 
@@ -104,6 +104,11 @@ voice/text → planner (several steps per call, streamed)
 
 See [docs/](docs/README.md): how it works, configuration, desktop support, the on-screen layer and
 the MCP server.
+
+## Not affiliated
+
+Swoopr is an independent open-source project. It is not affiliated with or endorsed by OpenAI;
+"Skydive" is mentioned only to describe what Swoopr is an alternative to.
 
 ## License
 
