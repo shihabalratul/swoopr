@@ -103,6 +103,24 @@ async def _maybe(v):
     return await v if inspect.isawaitable(v) else v
 
 
+def _nearby_text(snap: Snapshot, target, radius: int = 240, limit: int = 12) -> list:
+    """Bounds of visible text near ``target`` (labels, values) that a mark's label should not
+    cover."""
+    tb = target.bounds
+    cx, cy = tb.center
+    out = []
+    for e in snap.elements:
+        b = e.bounds
+        if e is target or b is None or not (e.name or e.text) or b.w * b.h > 250_000:
+            continue
+        ex, ey = b.center
+        if abs(ex - cx) <= radius + b.w / 2 and abs(ey - cy) <= radius + b.h / 2:
+            out.append(b)
+            if len(out) >= limit:
+                break
+    return out
+
+
 def _implicit_type_target(snap: Snapshot) -> str | None:
     """Target for an untargeted `type`: the focused field, else the only editable field."""
     if snap.focused:
@@ -314,6 +332,7 @@ class Executor:
         if ov is None or not getattr(ov, "available", False):
             return StepResult(step=step, ok=True, detail="no overlay", timings_ms=t)
         shape = step.shape
+        kw_avoid: list = []
         if step.x is not None and step.y is not None:
             f = self.frame
             if f is None:
@@ -334,6 +353,7 @@ class Executor:
             if el is None or el.bounds is None:
                 return self._fail(step, f"{REASON_MISSING}: {step.target}", "", t)
             b = el.bounds
+            kw_avoid = _nearby_text(snap, el)
             shape = shape or "box"
             if shape == "circle":
                 x, y = b.center
@@ -344,6 +364,8 @@ class Executor:
                 shape = "box" if shape not in ("box", "label") else shape
                 x, y, kw = b.x - 4, b.y - 4, {"w": b.w + 8.0, "h": b.h + 8.0}
         ox, oy = getattr(ov, "origin", (0, 0))
+        if step.x is None and kw_avoid:  # keep the label off nearby text
+            kw["avoid"] = [[r.x - ox, r.y - oy, r.w, r.h] for r in kw_avoid]
         if "x2" in kw:
             kw["x2"], kw["y2"] = kw["x2"] - ox, kw["y2"] - oy
         t0 = time.perf_counter()

@@ -178,3 +178,38 @@ async def test_capture_waits_until_marks_are_gone_from_the_frame():
 
     img = await CulDesktop._grab_without_marks(C(), Ov(), 1280)
     assert img is clean and Ov.hid == Ov.shown == 1
+
+
+# --------------------------------------------------------------------------- label placement
+
+
+def test_label_goes_below_unless_that_covers_text_or_leaves_the_screen():
+    m = S.Mark.from_json({"kind": "box", "x": 100, "y": 100, "w": 80, "h": 30, "text": "here"})
+    assert S.place_label(m, 60, (1920, 1080)) == (100, 100 + 30 + S.LABEL_GAP + S.LABEL_H / 2)
+    m.avoid = [(90, 135, 200, 20)]  # text right below the box
+    x, y = S.place_label(m, 60, (1920, 1080))
+    assert y < 100  # went above
+    low = S.Mark.from_json({"kind": "box", "x": 100, "y": 1050, "w": 80, "h": 25, "text": "x"})
+    assert S.place_label(low, 60, (1920, 1080))[1] < 1050  # no room below the screen edge
+
+
+def test_arrow_label_sits_at_the_tail_not_on_the_target():
+    m = S.Mark.from_json({"kind": "arrow", "x": 400, "y": 150, "x2": 280, "y2": 100, "text": "t"})
+    x, y = S.place_label(m, 40, (1920, 1080))
+    assert x == 400 and y > 150
+
+
+def test_label_avoids_other_marks():
+    a = S.Mark.from_json({"kind": "box", "x": 100, "y": 100, "w": 80, "h": 30, "text": "a"})
+    b = S.Mark.from_json({"kind": "box", "x": 100, "y": 140, "w": 80, "h": 30})
+    assert S.place_label(a, 60, (1920, 1080), [a, b])[1] < 100
+
+
+async def test_element_mark_tells_overlay_which_nearby_text_to_avoid():
+    els = [el("e1", "button", "+", bounds=Rect(80, 80, 100, 90)),
+           el("e2", "label", "Count: 0", bounds=Rect(270, 130, 120, 30)),
+           el("e3", "label", "Far away", bounds=Rect(1500, 900, 100, 30))]
+    ex = Executor(FakeDesk(els), None)
+    ex.overlay = RecOverlay()
+    await ex.run_step(Step(id=1, do="mark", target="e1", text="press this"))
+    assert ex.overlay.calls[0][3]["avoid"] == [[270, 130, 120, 30]]

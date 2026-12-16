@@ -7,6 +7,7 @@ Marks draw on in 220 ms (ease-out), hold, then fade in 300 ms. Height of the lip
 
 from __future__ import annotations
 
+import contextlib
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -57,6 +58,8 @@ class Mark:
     ttl: float = DEFAULT_TTL_S
     born: float = field(default_factory=time.monotonic)
     id: int = 0
+    avoid: list[tuple[float, float, float, float]] = field(default_factory=list)  # x, y, w, h
+    label_at: tuple[float, float] | None = None  # chosen once: (left x, centre y)
 
     @classmethod
     def from_json(cls, d: dict[str, Any], now: float | None = None) -> Mark:
@@ -75,6 +78,9 @@ class Mark:
             (str(d["text"])[:80] if d.get("text") else None),
             max(0.5, min(ttl, 60.0)),
         )
+        for r in (d.get("avoid") or [])[:20]:
+            with contextlib.suppress(TypeError, ValueError, IndexError):
+                m.avoid.append((float(r[0]), float(r[1]), float(r[2]), float(r[3])))
         if now is not None:
             m.born = now
         if kind == "circle" and not m.w:
@@ -109,6 +115,54 @@ class Mark:
         if self.kind == "label":
             return self.x, self.y - 14, self.x + 9 * len(self.text or "") + 16, self.y + 14
         return self.x, self.y, self.x + self.w, self.y + max(self.h, 3)
+
+
+LABEL_GAP = 8.0
+LABEL_H = 24.0
+
+
+def _hit(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
+    """Do two (x0, y0, x1, y1) boxes overlap?"""
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def place_label(m: Mark, label_w: float, screen: tuple[float, float],
+                others: list[Mark] = ()) -> tuple[float, float]:
+    """Where a mark's label goes: (left x, centre y). Tries below, above, right, left of the
+    mark (around the tail for an arrow, so the head stays clear) and takes the first spot that
+    is on screen and covers neither text the caller asked to avoid nor another mark."""
+    W, H = screen
+    if m.kind == "arrow":
+        x0 = x1 = m.x
+        y0 = y1 = m.y
+    else:
+        x0, y0, x1, y1 = m.bounds()
+    cy = (y0 + y1) / 2
+    g, h = LABEL_GAP, LABEL_H
+    cands = [
+        (x0, y1 + g + h / 2),  # below
+        (x0, y0 - g - h / 2),  # above
+        (x1 + g, cy),  # right
+        (x0 - g - label_w, cy),  # left
+    ]
+    blocked = [(ax, ay, ax + aw, ay + ah) for ax, ay, aw, ah in m.avoid]
+    blocked += [o.bounds() for o in others if o is not m]
+
+    def box(c: tuple[float, float]) -> tuple[float, float, float, float]:
+        return c[0], c[1] - h / 2, c[0] + label_w, c[1] + h / 2
+
+    def on_screen(b: tuple[float, float, float, float]) -> bool:
+        return b[0] >= 0 and b[1] >= 0 and b[2] <= W and b[3] <= H
+
+    for c in cands:
+        b = box(c)
+        if on_screen(b) and not any(_hit(b, o) for o in blocked):
+            return c
+    for c in cands:
+        if on_screen(box(c)):
+            return c
+    x, y = cands[0]
+    return min(max(0.0, x), max(0.0, W - label_w)), min(max(h / 2, y), H - h / 2)
 
 
 class Scene:

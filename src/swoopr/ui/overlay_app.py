@@ -91,6 +91,13 @@ def stroke_signal(cr, a, width=3.0):
     cr.stroke()
 
 
+def label_width(cr, text, mono=False):
+    cr.select_font_face(S.MONO_FONT if mono else S.UI_FONT, cairo.FONT_SLANT_NORMAL,
+                        cairo.FONT_WEIGHT_NORMAL)
+    cr.set_font_size(13)
+    return cr.text_extents(text).x_advance + 16
+
+
 def pill(cr, x, y, text, a, mono=False):
     cr.select_font_face(S.MONO_FONT if mono else S.UI_FONT, cairo.FONT_SLANT_NORMAL,
                         cairo.FONT_WEIGHT_NORMAL)
@@ -105,7 +112,7 @@ def pill(cr, x, y, text, a, mono=False):
     cr.show_text(text)
 
 
-def draw_mark(cr, m, now):
+def draw_mark(cr, m, now, screen=(1e9, 1e9), others=()):
     a, p = m.alpha(now), m.progress(now)
     if a <= 0:
         return
@@ -140,15 +147,9 @@ def draw_mark(cr, m, now):
             cr.line_to(ex - 14 * math.cos(ang + side * 0.45), ey - 14 * math.sin(ang + side * 0.45))
         stroke_signal(cr, a, 3)
     if m.text:
-        lx, ly = m.x, m.y
-        if m.kind == "circle":
-            lx, ly = m.x + m.w + 10, m.y
-        elif m.kind == "box":
-            lx, ly = m.x, m.y + m.h + 18
-        elif m.kind == "underline":
-            lx, ly = m.x, m.y + 18
-        elif m.kind == "arrow":
-            lx, ly = m.x - 8, m.y - 18 if m.y2 >= m.y else m.y + 18
+        if m.label_at is None:  # placed once, so the label never jumps while fading
+            m.label_at = S.place_label(m, label_width(cr, m.text), screen, others)
+        lx, ly = m.label_at
         pill(cr, lx, ly, m.text, a * min(1.0, p * 1.5))
 
 
@@ -263,8 +264,9 @@ class Overlay:
         cr.set_source_rgba(0, 0, 0, 0)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
-        for m in self.scene.visible_marks(now):
-            draw_mark(cr, m, now)
+        marks = self.scene.visible_marks(now)
+        for m in marks:
+            draw_mark(cr, m, now, (self.geo.width, self.geo.height), marks)
         draw_lip(cr, self.scene, self.geo.width, self.geo.height, now)
         if self.pending_hide:
             # this frame no longer has marks: answer once the compositor had a frame for it
