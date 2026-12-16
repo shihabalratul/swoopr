@@ -371,3 +371,25 @@ class Agent:
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+def from_env(
+    desktop: Desktop,
+    *,
+    confirm: ConfirmFn | None = None,
+    on_event: EventFn | None = None,
+) -> Agent:
+    """Build an Agent from SWOOPR_* settings (any OpenAI-compatible endpoint)."""
+    from swoopr.config import ModelConfig, load_env
+
+    load_env()
+    pcfg = ModelConfig.from_env("planner")
+    ecfg = ModelConfig.from_env("executor")
+    if not pcfg.model:
+        raise RuntimeError(
+            "No model configured: set SWOOPR_PLANNER_MODEL (and SWOOPR_BASE_URL + an API key) "
+            "in .env or ~/.config/swoopr/.env"
+        )
+    planner = LLM(pcfg)
+    executor = LLM(ecfg) if ecfg.model and ecfg != pcfg else planner
+    return Agent(desktop, planner, executor, confirm=confirm, on_event=on_event)

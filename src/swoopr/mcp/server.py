@@ -124,14 +124,13 @@ class _State:
 
 def _make_agent(desktop: Any, on_event: Callable[[Any], None], allow_risky: bool, factory: Any):
     """Construct Agent(...) passing only the kwargs its signature accepts."""
-    if factory is None:
-        from swoopr.agent import Agent  # lazy
-
-        factory = Agent
-
     async def confirm_cb(*_a: Any, **_k: Any) -> bool:
         return allow_risky
 
+    if factory is None:
+        from swoopr.agent import from_env  # lazy: real agent from SWOOPR_* settings
+
+        return from_env(desktop, confirm=confirm_cb, on_event=on_event)
     cands = {
         "desktop": desktop, "on_event": on_event, "on_step": on_event, "progress": on_event,
         "confirm": confirm_cb, "confirm_cb": confirm_cb, "confirm_fn": confirm_cb,
