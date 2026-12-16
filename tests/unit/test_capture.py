@@ -67,3 +67,17 @@ def test_helper_command_uses_host_in_container(monkeypatch, tmp_path):
 
 def test_json_protocol_doc_is_line_based():
     assert json.loads(json.dumps({"cmd": "grab"}))["cmd"] == "grab"
+
+
+def test_image_differs_ignores_tiny_changes():
+    from swoopr.types import Image
+
+    base = bytes(6912)
+    caret = bytearray(base)
+    caret[100:106] = b"\xff" * 6  # a blinking caret: a few thumbnail pixels
+    page = bytes([200]) * 6912  # a real page change
+    a, b, c = (Image(x, 10, 10, thumb=t) for x, t in ((b"1", base), (b"2", bytes(caret)),
+                                                       (b"3", page)))
+    assert not b.differs(a) and c.differs(a)
+    assert b.differs(a, tol=0.0)  # "any change" mode (used to confirm an action did something)
+    assert Image(b"x", 1, 1).differs(Image(b"y", 1, 1))  # no thumbnails: byte comparison

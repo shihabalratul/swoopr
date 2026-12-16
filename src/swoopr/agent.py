@@ -464,7 +464,7 @@ class Agent:
         while time.perf_counter() - t0 < max_s:
             await asyncio.sleep(self.vision_settle_poll_ms / 1000)
             cur = await self.desktop.screenshot(window_only=True)
-            if cur.data == prev.data:
+            if not cur.differs(prev):
                 return cur
             prev = cur
         await self._emit("vision_unsettled", waited_ms=round((time.perf_counter() - t0) * 1000))
@@ -480,7 +480,7 @@ class Agent:
             return True
         tm = res.timings_ms
         tm["screenshot"] = tm.get("screenshot", 0.0) + (time.perf_counter() - t) * 1000
-        return after.data != before.data
+        return after.differs(before, tol=0.0)
 
     async def _plan_round(
         self,

@@ -163,7 +163,12 @@ class Stream:
             tw, th = max_width, round(h * max_width / w)
             pb = pb.scale_simple(tw, th, GdkPixbuf.InterpType.BILINEAR)
         ok, jpeg = pb.save_to_bufferv("jpeg", ["quality"], [str(quality)])
-        return {"ok": True, "width": tw, "height": th, "src_width": w, "src_height": h,
+        # 64x36 RGB thumbnail: lets Swoopr tell "screen still changing" from a blinking caret.
+        tpb = pb.scale_simple(64, 36, GdkPixbuf.InterpType.TILES)
+        tpix = tpb.get_pixels()
+        trow = tpb.get_rowstride()
+        thumb = b"".join(tpix[r * trow:r * trow + 64 * 3] for r in range(36))
+        return {"ok": True, "thumb_b64": base64.b64encode(thumb).decode(), "width": tw, "height": th, "src_width": w, "src_height": h,
                 "age_ms": round((time.monotonic() - t) * 1000),
                 "jpeg_b64": base64.b64encode(jpeg).decode()}
 

@@ -117,6 +117,15 @@ class Image:
     coord_height: int = 0
     window_relative: bool = False
     origin: tuple[int, int] | None = None
+    thumb: bytes | None = None  # tiny RGB thumbnail (64x36) for cheap change detection
+
+    def differs(self, other: Image, tol: float = 1.5) -> bool:
+        """Did the screen change? Thumbnails: mean per-channel difference above ``tol`` (a
+        blinking caret or a spinner pixel stays below it). Without thumbnails: bytes differ."""
+        if self.thumb and other.thumb and len(self.thumb) == len(other.thumb):
+            a, b = self.thumb, other.thumb
+            return sum(abs(x - y) for x, y in zip(a, b, strict=True)) / len(a) > tol
+        return self.data != other.data
 
     def to_coords(self, x: float, y: float) -> tuple[int, int]:
         """Map a point in image pixels to backend coordinate pixels (same frame as the image)."""

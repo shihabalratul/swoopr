@@ -127,6 +127,7 @@ class ScreencastCapture:
             data=base64.b64decode(r["jpeg_b64"]), width=w, height=h, mime="image/jpeg",
             coord_width=int(r.get("src_width") or w), coord_height=int(r.get("src_height") or h),
             window_relative=False, origin=(0, 0),
+            thumb=base64.b64decode(r["thumb_b64"]) if r.get("thumb_b64") else None,
         )
 
     async def close(self) -> None:
