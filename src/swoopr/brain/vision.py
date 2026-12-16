@@ -69,6 +69,8 @@ VISION_PROMPT = """VISION MODE: the tree above is empty or too sparse, so you ar
   {{"id":N,"do":"drag","x":..,"y":..,"x2":..,"y2":..}}
   {{"id":N,"do":"mark","x":..,"y":..,"shape":"circle","text":"2-4 words"}} shows the user a spot
 Keyboard works as usual: key / shortcut / type (type with no target goes to the focused widget).
+Sliders: DRAG the handle (its current knob position) to the exact target point on the track
+(e.g. 75% = left end + 0.75 * track length); clicking the track only nudges it a step.
 Coordinates are pixels of THIS screenshot. Plan ALL steps you can already see (at most {n}).
 If those steps finish the GOAL, end with {{"done":true,"say":"..."}} right after them: do NOT stop
 just to check (repeated clicks on the same spot are fine in one plan). Stop without "done" only
