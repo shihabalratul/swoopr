@@ -16,7 +16,20 @@ class FakeVoice:
 
     async def listen_once(self, **kw):
         await asyncio.sleep(0)
-        return self.texts.pop(0) if self.texts else None
+        return self.texts.pop(0) if self.texts else "stop listening"
+
+
+class Decider:
+    """Stands in for the small decision model: commands start with a verb we know."""
+
+    def __init__(self):
+        self.asked = []
+
+    async def complete(self, msgs, max_tokens=3):
+        text = msgs[-1]["content"].split("LAST utterance: ")[-1]
+        self.asked.append(text)
+        verbs = ("'open", "'delete", "'close the", "'create")
+        return "COMMAND" if text.lower().startswith(verbs) else "OTHER"
 
 
 class FakeAgent:
@@ -41,18 +54,42 @@ class FakeOverlay:
         self.lips.append(state)
 
 
-async def test_wake_listens_once_runs_and_returns_to_idle():
-    ag, ov = FakeAgent(), FakeOverlay()
-    app = SwooprApp(ag, FakeVoice("open files"), ov)
+async def test_keeps_listening_and_only_commands_reach_the_agent():
+    ag, ov, dec = FakeAgent(), FakeOverlay(), Decider()
+    voice = FakeVoice("open files", "yeah I'll call you back later", None,
+                      "Swoopr, minimize this window", "open the downloads folder")
+    app = SwooprApp(ag, voice, ov, decider=dec)
     assert app.wake() == "listening"
     await app.task
-    assert ag.goals == ["open files"] and ov.lips == ["listen", "idle"]
+    assert ag.goals == ["open files", "minimize this window", "open the downloads folder"]
+    assert "minimize" not in " ".join(dec.asked)  # "Swoopr, ..." skips the decision model
+    assert ov.lips[0] == "listen" and ov.lips[-1] == "idle"
+
+
+async def test_decision_model_failure_means_ignore():
+    class Broken:
+        async def complete(self, *a, **k):
+            raise TimeoutError
+
+    ag = FakeAgent()
+    app = SwooprApp(ag, FakeVoice("open files"), FakeOverlay(), decider=Broken())
+    app.wake()
+    await app.task
+    assert ag.goals == []
+
+
+def test_stop_phrases():
+    from swoopr.app import STOP
+
+    for t in ("stop listening", "Okay, stop listening.", "close", "bye bye", "That's all"):
+        assert STOP.match(t), t
+    assert not STOP.match("close the window") and not STOP.match("stop the music")
 
 
 async def test_spoken_yes_and_no_answer_the_confirm_shelf():
     ag = FakeAgent()
-    app = SwooprApp(ag, FakeVoice("delete the old logs", "yes please"), FakeOverlay())
-    assert await app.confirm("Delete 3 files?") is False  # nothing queued -> silence = no
+    app = SwooprApp(ag, FakeVoice(None), FakeOverlay(), decider=Decider())
+    assert await app.confirm("Delete 3 files?") is False  # silence = no
     app.voice = FakeVoice("delete the old logs", "yes")
     app.wake()
     await app.task
@@ -73,9 +110,9 @@ async def test_second_press_cancels_and_click_on_lip_wakes():
     assert ov.lips[-1] == "idle"
 
 
-async def test_silence_after_wake_does_nothing():
+async def test_silence_and_chatter_do_nothing():
     ag, ov = FakeAgent(), FakeOverlay()
-    app = SwooprApp(ag, FakeVoice(None), ov)
+    app = SwooprApp(ag, FakeVoice(None, "so how was your day"), ov, decider=Decider())
     app.wake()
     await app.task
     assert ag.goals == [] and ov.lips == ["listen", "idle"]

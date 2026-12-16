@@ -24,6 +24,20 @@ YES = re.compile(r"^\W*(yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|confirm|con
                  re.I)
 
 
+STOP = re.compile(r"^\W*(?:ok(?:ay)?\W+)?(?:swoopr\W+)?(?:stop listening|close|go to sleep|"
+                  r"goodbye|bye(?: bye)?|that'?s all|stop)\W*$", re.I)
+NAMED = re.compile(r"^\W*(?:hey\W+|ok(?:ay)?\W+)?(?:swoopr|swooper|super|swupper)\b[\s,.:!-]*",
+                   re.I)
+ADDRESSEE_PROMPT = (
+    "You filter a voice stream for Swoopr, an assistant that operates the user's computer "
+    "(apps, browser, files, windows). The microphone also hears the user talking to other "
+    "people, phone or video calls, and media. Decide if the LAST utterance is the user telling "
+    "Swoopr to do something on the computer (or answering Swoopr). Conversation with others, "
+    "narration, questions to other people, filler and song lyrics are NOT commands. "
+    "Answer with exactly one word: COMMAND or OTHER."
+)
+
+
 def socket_path() -> Path:
     base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/swoopr-{os.getuid()}"
     return Path(base) / "swoopr.sock"
@@ -83,11 +97,28 @@ class VoiceInput:
         return out[0]
 
 
+async def is_for_swoopr(llm: Any, text: str, recent: list[str]) -> bool:
+    """Small decision model: is this utterance a command for Swoopr? When unsure: no."""
+    ctx = "\n".join(f"- {r}" for r in recent[-3:]) or "- (none)"
+    msgs = [
+        {"role": "system", "content": ADDRESSEE_PROMPT},
+        {"role": "user", "content": f"Earlier commands:\n{ctx}\n\nLAST utterance: {text!r}"},
+    ]
+    try:
+        out = await asyncio.wait_for(llm.complete(msgs, max_tokens=3), 6.0)
+    except Exception:  # noqa: BLE001 - no decision = do nothing
+        return False
+    return out.strip().upper().startswith("COMMAND")
+
+
 class SwooprApp:
-    def __init__(self, agent: Any, voice: VoiceInput, overlay: Any) -> None:
+    def __init__(self, agent: Any, voice: VoiceInput, overlay: Any,
+                 decider: Any = None) -> None:
         self.agent = agent
         self.voice = voice
         self.overlay = overlay
+        self.decider = decider if decider is not None else getattr(agent, "executor_llm", None)
+        self.recent: list[str] = []
         self.task: asyncio.Task | None = None
         self._cancel = threading.Event()
         agent.executor.confirm = self.confirm
@@ -114,20 +145,38 @@ class SwooprApp:
         return "listening"
 
     async def session(self) -> None:
+        """Listening stays on until "stop listening" / the shortcut / a click on the lip. Every
+        sentence first goes to the small decision model; only commands reach the agent."""
         try:
             await self._lip("listen")
-            warm = asyncio.ensure_future(self.agent.warm())  # reopen idle streams meanwhile
-            t0 = time.perf_counter()
-            text = await self.voice.listen_once(cancel=self._cancel)
-            print(f"[{time.strftime('%H:%M:%S')}] heard {text!r} "
-                  f"({(time.perf_counter() - t0) * 1000:.0f} ms)", flush=True)
-            if not text or not text.strip():
-                return
-            print(f"> {text}", flush=True)
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(warm, 2.0)
-            res = await self.agent.run(text)
-            print(f"  {'done' if res.ok else 'FAILED'}: {res.say or res.error or ''}", flush=True)
+            asyncio.ensure_future(self.agent.warm())  # reopen idle streams meanwhile
+            while not self._cancel.is_set():
+                t0 = time.perf_counter()
+                text = await self.voice.listen_once(start_timeout=3600, max_s=60,
+                                                    cancel=self._cancel)
+                stamp = time.strftime("%H:%M:%S")
+                if self._cancel.is_set():
+                    break
+                if not text or not text.strip():
+                    continue
+                if STOP.match(text):
+                    print(f"[{stamp}] heard {text!r} -> stop listening", flush=True)
+                    break
+                named = NAMED.match(text)
+                if named:  # "Swoopr, ..." is always for Swoopr
+                    text = text[named.end():].strip() or text
+                    ok = bool(text)
+                else:
+                    ok = await is_for_swoopr(self.decider, text, self.recent)
+                print(f"[{stamp}] heard {text!r} ({(time.perf_counter() - t0) * 1000:.0f} ms)"
+                      f" -> {'command' if ok else 'ignored'}", flush=True)
+                if not ok:
+                    continue
+                self.recent.append(text)
+                res = await self.agent.run(text)
+                print(f"  {'done' if res.ok else 'FAILED'}: {res.say or res.error or ''}",
+                      flush=True)
+                await self._lip("listen")
         except asyncio.CancelledError:
             pass
         except Exception as e:  # noqa: BLE001 - the app must keep running
