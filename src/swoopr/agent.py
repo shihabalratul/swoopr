@@ -202,7 +202,16 @@ class Agent:
         try:
             if self.target_window:
                 return await self.desktop.snapshot(window=self.target_window)
-            return await self.desktop.snapshot()
+            snap = await self.desktop.snapshot()
+            if self.vision and not await self._snapshot_is_focused(snap):
+                # The focused app exposes no accessibility tree, so AT-SPI answered with some
+                # other app (e.g. Files). Planning from that tree is planning blind: use pixels.
+                if not getattr(self, "_tree_warned", False):
+                    self._tree_warned = True
+                    await self._emit("no_tree", detail=f"tree is from {snap.window!r}, "
+                                                       "not the focused window")
+                return Snapshot(id="no-tree", app=None, window=None)
+            return snap
         except Exception as e:  # noqa: BLE001
             if not self.vision:
                 raise
@@ -231,6 +240,14 @@ class Agent:
             if not await self._target_focused():
                 ok = await self._focus_via_overview(self.target_window)
                 await self._emit("activate", window=self.target_window, ok=ok, detail="overview")
+
+    async def _snapshot_is_focused(self, snap: Snapshot) -> bool:
+        """Does the tree belong to the window that really has focus? Unknown -> trust it."""
+        w = await self._focused()
+        if w is None or not snap.window:
+            return True
+        title = str(w.get("title") or "")
+        return not title or title == snap.window or snap.window in title or title in snap.window
 
     async def _focused(self) -> dict | None:
         try:
