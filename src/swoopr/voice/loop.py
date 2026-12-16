@@ -15,8 +15,12 @@ async def listen_loop(
     lang: str | None = None,
     prefer: str = "auto",
     device: str | int | None = None,
+    on_speech_start: Callable[[], object] | None = None,
+    on_speech_end: Callable[[], object] | None = None,
 ) -> None:
-    """Run until cancelled. Speaking while a task runs cancels that task (barge-in)."""
+    """Run until cancelled. Speaking while a task runs cancels that task (barge-in).
+    ``on_speech_start`` / ``on_speech_end`` run on the event loop (sync or async), e.g. to open
+    the Horizon lip and warm the screen stream while the user is still talking."""
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[str] = asyncio.Queue()
     current: list[asyncio.Task | None] = [None]
@@ -30,6 +34,17 @@ async def listen_loop(
         if t is not None and not t.done():
             loop.call_soon_threadsafe(t.cancel)
 
+    def hook(fn: Callable[[], object] | None) -> Callable[[], None] | None:
+        if fn is None:
+            return None
+
+        def run() -> None:
+            r = fn()
+            if asyncio.iscoroutine(r):
+                asyncio.ensure_future(r)
+
+        return lambda: loop.call_soon_threadsafe(run)
+
     engine = create_engine(lang or "en", prefer)
     await asyncio.to_thread(engine.load)
     listener = Listener(
@@ -37,6 +52,8 @@ async def listen_loop(
         is_busy=busy,
         on_final=lambda text: loop.call_soon_threadsafe(queue.put_nowait, text),
         on_barge_in=barge_in,
+        on_speech_start=hook(on_speech_start),
+        on_speech_end=hook(on_speech_end),
     )
     listener.start(Microphone(device))
     print("listening… (Ctrl+C to quit)", flush=True)

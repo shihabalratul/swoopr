@@ -15,6 +15,7 @@ class Listener:
 
     Callbacks (all optional, called from the listener thread):
       on_speech_start()            - VAD onset
+      on_speech_end()              - VAD end of speech (before transcription)
       on_partial(text)             - streaming engines only
       on_final(text)               - one per utterance (empty transcripts are dropped)
       on_barge_in()                - speech began while ``is_busy()`` is true (an action is
@@ -37,6 +38,7 @@ class Listener:
         on_partial: Callable[[str], None] | None = None,
         on_final: Callable[[str], None] | None = None,
         on_barge_in: Callable[[], None] | None = None,
+        on_speech_end: Callable[[], None] | None = None,
     ) -> None:
         self.engine = engine
         self.seg = segmenter or VadSegmenter(min_silence_ms=min_silence_ms)
@@ -47,6 +49,7 @@ class Listener:
         self.on_partial = on_partial
         self.on_final = on_final
         self.on_barge_in = on_barge_in
+        self.on_speech_end = on_speech_end
         self._barged = False
         self._busy_at_start = False
         self._mic = None
@@ -68,6 +71,8 @@ class Listener:
                 self.engine.start(self.on_partial, None)
                 self.engine.feed(ev.preroll)
             else:
+                if self.on_speech_end:
+                    self.on_speech_end()
                 self._finish(ev.duration_ms)
         if (
             self.seg.active

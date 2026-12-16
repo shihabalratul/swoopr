@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import time
 from collections.abc import Awaitable, Callable
@@ -101,6 +102,15 @@ def _describe(e: Element) -> str:
 
 async def _maybe(v):
     return await v if inspect.isawaitable(v) else v
+
+
+def _confirm_title(desc: str, limit: int = 40) -> str:
+    """'click button "Send now"' -> 'Click button "Send now"?' (short enough for the shelf)."""
+    d = " ".join(desc.split())
+    d = d[:1].upper() + d[1:]
+    if len(d) > limit - 1:
+        d = d[: limit - 2].rstrip() + "…"
+    return d + "?"
 
 
 def _nearby_text(snap: Snapshot, target, radius: int = 240, limit: int = 12) -> list:
@@ -302,7 +312,7 @@ class Executor:
             desc = f"{step.do} at ({step.x},{step.y})" + (
                 f" -> ({step.x2},{step.y2})" if step.do == "drag" else ""
             )
-            ok = bool(self.confirm and await _maybe(self.confirm(f"{desc}  [{reason}]")))
+            ok = await self._ask_confirm(desc, reason)
             if not ok:
                 return self._fail(step, REASON_DECLINED, "", t)
         c1 = f.to_coords(step.x, step.y)
@@ -323,6 +333,22 @@ class Executor:
         if not res.ok:
             return self._fail(step, f"action failed: {res.detail}", "", t)
         return StepResult(step=step, ok=True, detail=res.detail, timings_ms=t)
+
+    async def _ask_confirm(self, desc: str, reason: str) -> bool:
+        """Ask before a risky step. The Horizon lip rises into the confirm shelf meanwhile."""
+        if not self.confirm:
+            return False
+        ov = self.overlay
+        shown = ov is not None and getattr(ov, "available", False)
+        if shown:
+            with contextlib.suppress(Exception):
+                await ov.lip("confirm", _confirm_title(desc))
+        try:
+            return bool(await _maybe(self.confirm(f"{desc}  [{reason}]")))
+        finally:
+            if shown:
+                with contextlib.suppress(Exception):
+                    await ov.lip("work")
 
     async def _run_mark(self, step: Step, snap: Snapshot | None) -> StepResult:
         """Point something out on screen (Horizon marks). Harmless: no policy, no verify.
@@ -444,7 +470,7 @@ class Executor:
             desc = f"{step.do} {_describe(el) if el else (step.app or step.uri or step.keys or '')}"
             if step.text:
                 desc += f' text="{step.text[:60]}"'
-            ok = bool(self.confirm and await _maybe(self.confirm(f"{desc}  [{reason}]")))
+            ok = await self._ask_confirm(desc, reason)
             if not ok:
                 return self._fail(step, REASON_DECLINED, "", t)
 

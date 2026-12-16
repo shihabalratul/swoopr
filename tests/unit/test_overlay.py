@@ -213,3 +213,54 @@ async def test_element_mark_tells_overlay_which_nearby_text_to_avoid():
     ex.overlay = RecOverlay()
     await ex.run_step(Step(id=1, do="mark", target="e1", text="press this"))
     assert ex.overlay.calls[0][3]["avoid"] == [[270, 130, 120, 30]]
+
+
+# --------------------------------------------------------------------------- lip wiring
+
+
+async def test_risky_step_raises_the_confirm_shelf_then_back_to_work():
+    from swoopr.brain.executor import _confirm_title
+
+    seen = []
+
+    async def confirm(text):
+        seen.append(("asked", text))
+        return False
+
+    d = FakeDesk([el("e1", "button", "Delete forever", bounds=Rect(0, 0, 10, 10))])
+    ex = Executor(d, None, confirm=confirm)
+    ex.overlay = RecOverlay()
+    r = await ex.run_step(Step(id=1, do="click", target="e1", risk="high"))
+    assert not r.ok
+    lips = [c for c in ex.overlay.calls if c[0] == "lip"]
+    assert lips[0] == ("lip", "confirm") and lips[-1] == ("lip", "work") and seen
+    assert _confirm_title('click button "Delete forever"') == 'Click button "Delete forever"?'
+    assert len(_confirm_title("x" * 90)) == 40
+
+
+def test_listener_reports_speech_end_before_transcribing():
+    from swoopr.voice.listener import Listener
+    from swoopr.voice.vad import VadEvent
+
+    order = []
+
+    class Seg:
+        active = False
+        speech_chunks = 0
+        min_silence_ms = 600
+
+        def process(self, chunk):
+            return [VadEvent("end", duration_ms=2000)] if chunk == "end" else []
+
+    class Eng:
+        def stop(self):
+            order.append("stt")
+            return "hello"
+
+        def cancel(self):
+            order.append("cancel")
+
+    lis = Listener(Eng(), Seg(), on_speech_end=lambda: order.append("end"),
+                   on_final=lambda t: order.append(t))
+    lis.process("end")
+    assert order == ["end", "stt", "hello"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import inspect
 import sys
 import time
@@ -167,6 +168,20 @@ async def _listen(lang: str | None, yes: bool) -> int:
             kwargs["lang"] = lang
         if "language" in params:
             kwargs["language"] = lang
+        ov = getattr(agent, "overlay", None)
+        if "on_speech_start" in params and ov is not None:
+
+            async def speech_start() -> None:
+                await ov.lip("listen")
+                if warm is not None:  # the screen stream idles out: reopen it while they talk
+                    with contextlib.suppress(Exception):
+                        await warm()
+
+            async def speech_end() -> None:
+                await ov.lip("idle")  # the run itself switches the lip to "work"
+
+            kwargs["on_speech_start"] = speech_start
+            kwargs["on_speech_end"] = speech_end
         first = next(iter(params), "on_utterance")
         r = runner(on_utterance, **kwargs) if first != "lang" else runner(**kwargs)
         if inspect.isawaitable(r):
