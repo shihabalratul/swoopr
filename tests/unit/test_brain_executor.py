@@ -195,3 +195,20 @@ async def test_untargeted_type_refuses_when_ambiguous():
     d = desk()  # two entries, none focused
     r = await Executor(d, None, expect_wait_ms=50).run_step(Step(id=1, do="type", text="hi"))
     assert not r.ok and not any(c[0] == "type" for c in d.calls)
+
+
+async def test_type_after_a_click_goes_to_the_focused_widget_even_if_the_tree_hides_it():
+    """Browser address bars often don't report focus: after a click, type where the focus is."""
+    from test_brain_support import FakeDesk, el
+
+    from swoopr.brain.executor import Executor
+    from swoopr.types import Step
+
+    d = FakeDesk([el("e1", "entry", "Search"), el("e2", "entry", "Address"),
+                  el("e3", "button", "Go")])
+    ex = Executor(d, None)
+    r = await ex.run_step(Step(id=1, do="type", text="github.com"))
+    assert not r.ok  # nothing clicked yet and two fields: ambiguous, refuse
+    assert (await ex.run_step(Step(id=2, do="click", target="e2"))).ok
+    r = await ex.run_step(Step(id=3, do="type", text="github.com"))
+    assert r.ok and any(c[0] == "type" and c[1] == "github.com" for c in d.calls)

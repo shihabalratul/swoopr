@@ -46,6 +46,7 @@ risk: "high" for send/delete/pay/submit/purchase/install or anything irreversibl
 RULES
 - Use only element ids shown in the screen tree, or ids stable across steps (ids are derived from role+name).
 - Prefer keyboard shortcuts and direct actions over many clicks. Never invent ids.
+- In a browser, go to a site with shortcut ctrl+l, type the address, key Return.
 - Never type secrets. Never type text the user did not ask for.
 - """  # noqa: E501
     + UNTRUSTED_NOTE

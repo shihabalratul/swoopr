@@ -44,6 +44,7 @@ def bounds_are_screen(desktop) -> bool:
 
 NEEDS_TARGET = {"click", "double_click", "right_click", "set_value"}
 OPTIONAL_TARGET = {"type", "scroll"}
+FOCUSING = {"click", "double_click", "shortcut", "key", "launch", "open"}
 _INTERACTIVE = {
     "button",
     "toggle-button",
@@ -183,6 +184,7 @@ class Executor:
         # Vision mode: last screenshot shown to the planner; x/y steps are in its pixels.
         self.frame: Image | None = None
         self.overlay = None  # swoopr.ui.overlay.Overlay: on-screen marks (optional)
+        self.last_ok_do: str | None = None  # last successful action (focus hints for typing)
         self.pixel_mode = False  # vision round: skip tree resolve/verify for untargeted steps
 
     # ------------------------------------------------------------------ helpers
@@ -344,6 +346,7 @@ class Executor:
         t["act"] = (time.perf_counter() - t2) * 1000
         if not res.ok:
             return self._fail(step, f"action failed: {res.detail}", "", t)
+        self.last_ok_do = step.do
         return StepResult(step=step, ok=True, detail=res.detail, timings_ms=t)
 
     async def _ask_confirm(self, desc: str, reason: str) -> bool:
@@ -464,11 +467,17 @@ class Executor:
             step = self._apply_remap(resolved, snap)
         if step.do == "type" and not step.target and snap is not None:
             fallback = _implicit_type_target(snap)
-            if fallback is None:
+            if fallback is not None:
+                step = step.model_copy(update={"target": fallback})
+                how = "implicit"
+            elif self.last_ok_do in FOCUSING:
+                # Just clicked a field / pressed a key: the tree often does not report the new
+                # focus (browser address bars, web pages). Type where the focus is, as a person
+                # would; the focus guard still requires the target window.
+                how = "focused"
+            else:
                 return self._fail(step, "type: no focused field and no single editable field",
                                   snap.to_prompt(1500), t)
-            step = step.model_copy(update={"target": fallback})
-            how = "implicit"
         t["resolve"] = (time.perf_counter() - t1) * 1000
 
         # ---- safety
@@ -507,4 +516,5 @@ class Executor:
             self.remember(post)
         if mm:
             return StepResult(step=step, ok=False, detail=mm.reason, timings_ms=t, mismatch=mm)
+        self.last_ok_do = step.do
         return StepResult(step=step, ok=True, detail=res.detail, timings_ms=t)
