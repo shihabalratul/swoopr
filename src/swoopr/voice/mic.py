@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import queue
 import wave
 from collections.abc import Iterator
@@ -113,7 +114,11 @@ def pipewire_command() -> list[str] | None:
     if shutil.which("pw-record"):
         return ["pw-record", *base]
     if shutil.which("distrobox-host-exec"):
-        return ["distrobox-host-exec", "pw-record", *base]
+        # Killing distrobox-host-exec does not stop the host process, so the recorder lives
+        # only as long as its stdin: Swoopr closes stdin (or exits) -> the mic is released.
+        rec = " ".join(["pw-record", *base])
+        return ["distrobox-host-exec", "sh", "-c",
+                f"{rec} & p=$!; cat >/dev/null; kill $p 2>/dev/null"]
     return None
 
 
@@ -130,7 +135,7 @@ class _ProcessStream:
         import subprocess
         import threading
 
-        self.proc = subprocess.Popen(self.cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL)
         self.thread = threading.Thread(target=self._pump, name="swoopr-mic", daemon=True)
         self.thread.start()
@@ -140,13 +145,31 @@ class _ProcessStream:
 
         n = CHUNK * 4
         out = self.proc.stdout
+        dtype = np.dtype("<f4")
+        head = out.read(4)
+        if head == b".snd":  # pw-record to stdout writes Sun AU: header + BIG-endian samples
+            rest = out.read(20)
+            if len(rest) < 20:
+                return
+            offset = int.from_bytes(rest[0:4], "big")
+            out.read(max(0, offset - 24))
+            dtype = np.dtype(">f4")
+            pending = b""
+        else:
+            pending = head
         while True:
-            buf = out.read(n)
+            buf = pending + out.read(n - len(pending))
+            pending = b""
             if not buf or len(buf) < n:
                 return
-            self.callback(np.frombuffer(buf, dtype=np.float32).reshape(-1, 1), CHUNK, None, None)
+            block = np.frombuffer(buf, dtype=dtype).astype(np.float32)
+            block = (block - block.mean()).reshape(-1, 1)  # some mics carry a DC offset
+            self.callback(block, CHUNK, None, None)
 
     def stop(self) -> None:
+        if self.proc is not None and self.proc.stdin is not None:
+            with contextlib.suppress(OSError):
+                self.proc.stdin.close()  # host-side wrapper kills the recorder
         if self.proc is not None and self.proc.poll() is None:
             self.proc.terminate()
             try:

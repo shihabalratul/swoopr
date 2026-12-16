@@ -117,7 +117,10 @@ class SwooprApp:
         try:
             await self._lip("listen")
             warm = asyncio.ensure_future(self.agent.warm())  # reopen idle streams meanwhile
+            t0 = time.perf_counter()
             text = await self.voice.listen_once(cancel=self._cancel)
+            print(f"[{time.strftime('%H:%M:%S')}] heard {text!r} "
+                  f"({(time.perf_counter() - t0) * 1000:.0f} ms)", flush=True)
             if not text or not text.strip():
                 return
             print(f"> {text}", flush=True)
@@ -128,7 +131,10 @@ class SwooprApp:
         except asyncio.CancelledError:
             pass
         except Exception as e:  # noqa: BLE001 - the app must keep running
+            import traceback
+
             print(f"  error: {type(e).__name__}: {e}", flush=True)
+            traceback.print_exc()
         finally:
             await self._lip("idle")
 
@@ -210,6 +216,13 @@ async def run_app(lang: str | None = None) -> int:
 
     load_env()
     recover_session_env()
+    if not sys.stdout.isatty():  # started by the shortcut/menu: keep a log for `swoopr doctor`
+        from swoopr.settings import config_dir
+
+        log = config_dir() / "swoopr.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        sys.stdout = sys.stderr = open(log, "a", buffering=1)  # noqa: SIM115, ASYNC230
+        print(f"--- swoopr app start {time.strftime('%Y-%m-%d %H:%M:%S')}", flush=True)
     if send("ping") is not None:
         print("Swoopr is already running.")
         return 0
@@ -221,7 +234,18 @@ async def run_app(lang: str | None = None) -> int:
     if asyncio.iscoroutine(d):
         d = await d
     await d.start()
-    agent = from_env(d)
+    def log_event(ev: dict) -> None:
+        t = ev.get("type")
+        if t in ("route", "step", "replan", "finished", "no_tree", "say", "ask", "warm",
+                 "vision_unchanged", "target_window", "activate"):
+            r = ev.get("result")
+            if r is not None:
+                ev = {"type": t, "do": r.step.do, "ok": r.ok, "detail": r.detail[:120],
+                      "target": r.step.target, "app": r.step.app, "uri": r.step.uri,
+                      "keys": r.step.keys}
+            print(f"  [{time.strftime('%H:%M:%S')}] {ev}", flush=True)
+
+    agent = from_env(d, on_event=log_event)
     voice = VoiceInput(create_engine(lang or os.environ.get("SWOOPR_LANG", "en")))
     app = SwooprApp(agent, voice, agent.overlay)
     await asyncio.gather(agent.warm(), voice.load())
