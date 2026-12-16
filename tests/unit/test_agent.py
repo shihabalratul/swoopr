@@ -35,6 +35,7 @@ def make_agent(tmp_path, srv, desk, **kw):
     llm = srv.llm(tmp_path)
     kw.setdefault("replay", ReplayCache(tmp_path / "replay.json"))
     kw.setdefault("expect_wait_ms", 150)
+    kw.setdefault("vision", False)  # tiny fake trees would otherwise trigger vision mode
     return Agent(desk, llm, llm, **kw)
 
 

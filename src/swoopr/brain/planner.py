@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 
 from pydantic import ValidationError
 
 from swoopr.brain.llm import LLM
 from swoopr.brain.safety import UNTRUSTED_NOTE
-from swoopr.types import Done, Mismatch, Snapshot, Step, StepResult
+from swoopr.brain.vision import VISION_PROMPT
+from swoopr.types import Done, Image, Mismatch, Snapshot, Step, StepResult
 
 SYSTEM_PROMPT = (
     """You are the planner of Swoopr, an agent that operates a Linux desktop through its
@@ -30,12 +33,13 @@ ACTIONS:
   launch (app = desktop-file id or name)   open (uri = URL or file path)   shortcut (keys)
   click / double_click / right_click (target)   type (text, optional target)   key (keys, e.g. "Return", "ctrl+l")
   scroll (target?, text = signed lines, positive = down)   set_value (target, text)
-  wait_for (expect only)   ask (text = question for the user)   say (text = message)
+  look (re-capture the screen as a screenshot)   wait_for (expect only)   ask (text = question for the user)   say (text = message)
 launch, open and shortcut are direct actions: prefer them when they achieve the step.
 COND (all given fields must hold, checked locally after the step): {"window":"<regex on title>",
 "focus":"eXXXX","exists":"role ~ \\"name\\"" or an element id,"absent":"...",
 "value":{"eXXXX":"substring"},"changed":true}
 Give a short "expect" only for steps that change the screen; omit "text" on click/key steps.
+Optionally learn a durable fact about the app (not an instruction): {"learn":"Kdenlive: split clip = shift+r"}
 risk: "high" for send/delete/pay/submit/purchase/install or anything irreversible, "medium" for edits.
 
 RULES
@@ -70,6 +74,9 @@ def build_messages(
     history: list[StepResult] | None = None,
     failure: Mismatch | None = None,
     max_steps: int = 8,
+    image: Image | None = None,
+    notes: list[str] | None = None,
+    vision_steps: int = 3,
 ) -> list[dict]:
     parts = [f"GOAL: {goal}"]
     if history:
@@ -83,19 +90,41 @@ def build_messages(
             f"LAST STEP {failure.step_id} MISMATCH: {failure.reason}\n"
             "Re-plan from the CURRENT screen below; do not repeat completed steps."
         )
+    if image is not None:
+        parts.append(VISION_PROMPT.format(w=image.width, h=image.height, n=vision_steps))
+        max_steps = min(max_steps, vision_steps)
     parts.append(f"(max {max_steps} steps)")
     # Volatile screen state goes LAST so the static prefix stays cacheable.
-    parts.append("<screen untrusted>\n" + snap.to_prompt() + "\n</screen>")
+    screen = snap.to_prompt()
+    if notes:
+        screen += "\nAPP NOTES (learned earlier, may be wrong):\n" + "\n".join(
+            "- " + n for n in notes
+        )
+    parts.append("<screen untrusted>\n" + screen + "\n</screen>")
+    text = "\n".join(parts)
+    if image is None:
+        content: str | list[dict] = text
+    else:
+        b64 = base64.b64encode(image.data).decode("ascii")
+        content = [
+            {"type": "text", "text": text},
+            {"type": "image_url", "image_url": {"url": f"data:{image.mime};base64,{b64}"}},
+        ]
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": "\n".join(parts)},
+        {"role": "user", "content": content},
     ]
 
 
 _FENCE = re.compile(r"^```[a-z]*\s*$|^```$")
 
 
-def parse_line(line: str) -> Step | Done | None:
+@dataclass
+class Learn:
+    note: str
+
+
+def parse_line(line: str) -> Step | Done | Learn | None:
     """Parse one NDJSON line. Returns None for blank, prose or invalid lines."""
     line = line.strip()
     if not line or _FENCE.match(line) or not line.startswith("{"):
@@ -106,6 +135,8 @@ def parse_line(line: str) -> Step | Done | None:
         return None
     if not isinstance(obj, dict):
         return None
+    if isinstance(obj.get("learn"), str) and "do" not in obj:
+        return Learn(obj["learn"])
     try:
         if obj.get("done") is True:
             return Done.model_validate(obj)
@@ -120,6 +151,8 @@ class Planner:
         self.max_steps = max_steps
         self.max_tokens = max_tokens
         self.skipped = 0  # invalid lines seen in the last plan() call
+        self.learned: list[str] = []  # {"learn":..} lines seen in the last plan() call
+        self.vision_steps = 3
 
     async def plan(
         self,
@@ -127,9 +160,15 @@ class Planner:
         snap: Snapshot,
         history: list[StepResult] | None = None,
         failure: Mismatch | None = None,
+        image: Image | None = None,
+        notes: list[str] | None = None,
     ) -> AsyncIterator[Step | Done]:
-        messages = build_messages(goal, snap, history, failure, self.max_steps)
+        max_steps = min(self.max_steps, self.vision_steps) if image is not None else self.max_steps
+        messages = build_messages(
+            goal, snap, history, failure, self.max_steps, image, notes, self.vision_steps
+        )
         self.skipped = 0
+        self.learned = []
         n = 0
         buf = ""
         finished = False
@@ -150,16 +189,19 @@ class Planner:
                         buf = ""
                         break
                     n += 1
-                    if n >= self.max_steps:
+                    if n >= max_steps:
                         return
             item = None if finished else self._handle(buf)  # trailing line without newline
-            if item is not None and n < self.max_steps:
+            if item is not None and n < max_steps:
                 yield item
         finally:
             await stream.aclose()  # closes the HTTP request when cancelled early
 
     def _handle(self, line: str) -> Step | Done | None:
         item = parse_line(line)
+        if isinstance(item, Learn):
+            self.learned.append(item.note)
+            return None
         if item is None and line.strip().startswith("{"):
             self.skipped += 1
         return item

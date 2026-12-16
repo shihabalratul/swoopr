@@ -166,11 +166,16 @@ class FakeDesk:
         self.on_type: Callable[[FakeDesk, str, str | None], None] | None = None
         self.first_action = asyncio.Event()
         self.snap_n = 0
+        self.shot = Image(b"\xff\xd8fake", 1, 1)
+        self.shot_error: Exception | None = None
+        self.shots = 0
 
     async def start(self) -> None: ...
     async def close(self) -> None: ...
 
-    async def snapshot(self, scope="focused_window", *, max_nodes: int = 400) -> Snapshot:
+    async def snapshot(
+        self, scope="focused_window", *, max_nodes: int = 400, window: str | None = None
+    ) -> Snapshot:
         self.snap_n += 1
         return Snapshot(
             id=f"s{self.snap_n}",
@@ -188,7 +193,9 @@ class FakeDesk:
         self.first_action.set()
         return ActionResult(ok=ok, detail=detail)
 
-    async def click(self, target, *, button="left", count=1, observe=False):
+    async def click(self, target, *, button="left", count=1, observe=False, relative=False):
+        if isinstance(target, tuple):
+            return self._done(("click_xy", target, relative, button, count))
         if isinstance(target, str) and not any(e.id == target for e in self.elements):
             return self._done(("click", target), False, "no such element")
         r = self._done(("click", target, button, count))
@@ -226,8 +233,14 @@ class FakeDesk:
     async def windows(self):
         return [{"title": self.window}]
 
+    async def drag(self, start, end, *, relative=False, observe=False):
+        return self._done(("drag", start, end, relative))
+
     async def screenshot(self, *, window_only=True, max_width=1280):
-        return Image(b"", 1, 1)
+        self.shots += 1
+        if self.shot_error is not None:
+            raise self.shot_error
+        return self.shot
 
     async def doctor(self):
         return {}

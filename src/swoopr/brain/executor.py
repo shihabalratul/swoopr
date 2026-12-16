@@ -16,6 +16,7 @@ from swoopr.types import (
     ActionResult,
     Cond,
     Element,
+    Image,
     Mismatch,
     Snapshot,
     Step,
@@ -139,6 +140,9 @@ class Executor:
         self.last_snapshot: Snapshot | None = None
         self.goal = ""
         self.remap: dict[str, str] = {}  # healed ids: old id -> id actually used
+        # Vision mode: last screenshot shown to the planner; x/y steps are in its pixels.
+        self.frame: Image | None = None
+        self.pixel_mode = False  # vision round: skip tree resolve/verify for untargeted steps
 
     # ------------------------------------------------------------------ helpers
     def remember(self, snap: Snapshot) -> None:
@@ -242,11 +246,74 @@ class Executor:
             mismatch=Mismatch(step_id=step.id, reason=reason, observed=observed),
         )
 
+    # ------------------------------------------------------------------ pixel steps
+    @staticmethod
+    def _is_pixel(step: Step) -> bool:
+        if step.target:
+            return False
+        if step.do == "drag":
+            return True
+        return step.do in {"click", "double_click", "right_click"} and step.x is not None
+
+    async def _run_pixel(self, step: Step) -> StepResult:
+        t: dict[str, float] = {}
+        f = self.frame
+        if f is None:
+            return self._fail(step, "pixel step but no screenshot was shown (no frame)", "", t)
+        pts = [(step.x, step.y)] + ([(step.x2, step.y2)] if step.do == "drag" else [])
+        if any(a is None or b is None for a, b in pts):
+            return self._fail(step, f"{step.do}: missing x/y coordinates", "", t)
+        for a, b in pts:
+            if not (0 <= a <= f.width and 0 <= b <= f.height):
+                return self._fail(
+                    step, f"coordinates ({a},{b}) outside the {f.width}x{f.height} screenshot",
+                    "", t,
+                )
+        tier = self.policy.tier(step, None)
+        reason = self.policy.last_reason
+        if tier == 3:
+            return self._fail(step, f"{REASON_REFUSED}: {reason}", "", t)
+        if tier == 2:
+            desc = f"{step.do} at ({step.x},{step.y})" + (
+                f" -> ({step.x2},{step.y2})" if step.do == "drag" else ""
+            )
+            ok = bool(self.confirm and await _maybe(self.confirm(f"{desc}  [{reason}]")))
+            if not ok:
+                return self._fail(step, REASON_DECLINED, "", t)
+        c1 = f.to_coords(step.x, step.y)
+        t2 = time.perf_counter()
+        if step.do == "drag":
+            res = await self.desktop.drag(
+                c1, f.to_coords(step.x2, step.y2), relative=f.window_relative, observe=False
+            )
+        else:
+            res = await self.desktop.click(
+                c1,
+                button="right" if step.do == "right_click" else "left",
+                count=2 if step.do == "double_click" else 1,
+                observe=False,
+                relative=f.window_relative,
+            )
+        t["act"] = (time.perf_counter() - t2) * 1000
+        if not res.ok:
+            return self._fail(step, f"action failed: {res.detail}", "", t)
+        return StepResult(step=step, ok=True, detail=res.detail, timings_ms=t)
+
     # ------------------------------------------------------------------ main entry
     async def run_step(self, step: Step, snap: Snapshot | None = None) -> StepResult:
+        if self._is_pixel(step):
+            return await self._run_pixel(step)
         t: dict[str, float] = {}
         t0 = time.perf_counter()
-        direct = step.do in DIRECT_ACTIONS
+        if self.pixel_mode and not step.target:
+            # vision round: the tree is unusable, so no snapshot / tree conditions
+            step = step.model_copy(update={"pre": None, "expect": None})
+            snap = None
+            direct = True
+            if step.do in NEEDS_TARGET:
+                return self._fail(step, "step has no target and no x/y", "", t)
+        else:
+            direct = step.do in DIRECT_ACTIONS
         if not direct and snap is None:
             snap = await (self.snapshot_fn() if self.snapshot_fn else self.desktop.snapshot())
         if snap is not None:

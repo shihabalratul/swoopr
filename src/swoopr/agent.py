@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import os
 import re
@@ -11,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from swoopr.brain.appnotes import AppNotes
 from swoopr.brain.decision import LazyDecider
 from swoopr.brain.executor import REASON_DECLINED, REASON_REFUSED, ConfirmFn, Executor
 from swoopr.brain.llm import LLM, Ledger
@@ -18,8 +20,9 @@ from swoopr.brain.planner import Planner
 from swoopr.brain.replay import ReplayCache
 from swoopr.brain.safety import SafetyPolicy
 from swoopr.brain.verifier import Verifier
+from swoopr.brain.vision import needs_vision
 from swoopr.desktop.base import Desktop
-from swoopr.types import Done, Mismatch, Snapshot, Step, StepResult
+from swoopr.types import Done, Image, Mismatch, Snapshot, Step, StepResult
 
 EventFn = Callable[[dict[str, Any]], Any]
 
@@ -123,6 +126,12 @@ class Agent:
         expect_wait_ms: int = 800,
         window: str | None = None,
         focus_guard: bool = True,
+        vision_llm: LLM | None = None,
+        notes: AppNotes | None = None,
+        vision: bool = True,
+        max_vision_rounds: int = 12,
+        vision_steps: int = 3,
+        vision_settle_ms: int = 250,
     ):
         self.desktop = desktop
         self.window = window  # explicit target (constructor); never overwritten
@@ -131,6 +140,13 @@ class Agent:
         self.planner_llm = planner_llm
         self.executor_llm = executor_llm or planner_llm
         self.planner = Planner(planner_llm)
+        self.vision_llm = vision_llm or planner_llm
+        self.vision_planner = Planner(self.vision_llm, max_steps=vision_steps)
+        self.vision_planner.vision_steps = vision_steps
+        self.vision = vision
+        self.max_vision_rounds = max_vision_rounds
+        self.vision_settle_ms = vision_settle_ms
+        self.notes = notes if notes is not None else AppNotes()
         self.executor = Executor(
             desktop,
             LazyDecider(self.executor_llm),
@@ -154,9 +170,10 @@ class Agent:
             await r
 
     def _ledgers(self) -> list[Ledger]:
-        ls = [self.planner_llm.ledger]
-        if self.executor_llm.ledger is not ls[0]:
-            ls.append(self.executor_llm.ledger)
+        ls: list[Ledger] = []
+        for llm in (self.planner_llm, self.executor_llm, self.vision_llm):
+            if not any(llm.ledger is x for x in ls):
+                ls.append(llm.ledger)
         return ls
 
     async def _snapshot(self) -> Snapshot:
@@ -233,6 +250,7 @@ class Agent:
         ex, tm = self.executor, res.timings_ms
         ex.goal = goal
         ex.remap.clear()
+        ex.frame, ex.pixel_mode = None, False
         t = time.perf_counter()
         snap0 = await self._snapshot()
         tm["first_snapshot"] = (time.perf_counter() - t) * 1000
@@ -289,14 +307,28 @@ class Agent:
         # 3. streamed plan
         res.route = "plan"
         rounds = 0
+        last_reason: str | None = None
         while True:
             t = time.perf_counter()
             snap = await self._snapshot()
             tm["snapshot_plan"] = tm.get("snapshot_plan", 0.0) + (time.perf_counter() - t) * 1000
             ex.remember(snap)
+            if self.vision and needs_vision(snap):
+                await self._emit("route", route="vision", reason="sparse tree")
+                await self._vision_loop(goal, snap, history, failure, res)
+                return
             await self._emit("route", route="plan", round=rounds, replans=res.replans)
             outcome = await self._plan_round(goal, snap, history, failure, res)
             kind = outcome[0]
+            if kind == "look" or (
+                kind == "mismatch" and self.vision and outcome[1].reason == last_reason
+            ):
+                if kind == "mismatch":
+                    failure = outcome[1]
+                await self._emit("route", route="vision", reason=kind)
+                await self._vision_loop(goal, snap, history, failure, res, force=True)
+                return
+            last_reason = outcome[1].reason if kind == "mismatch" else None
             if kind == "done":
                 res.ok, res.say = True, outcome[1]
                 self._record(goal, app, history, replay_from, res)
@@ -346,6 +378,63 @@ class Agent:
             rec = self.replay.record(goal, app, ok_steps, self.executor.known, res.say)
         res.recorded = rec is not None
 
+    async def _vision_loop(
+        self,
+        goal: str,
+        snap: Snapshot,
+        history: list[StepResult],
+        failure: Mismatch | None,
+        res: RunResult,
+        force: bool = False,
+    ) -> None:
+        """Screenshot -> plan (<=3 pixel/keyboard steps) -> execute -> repeat until Done."""
+        ex, tm = self.executor, res.timings_ms
+        ex.pixel_mode = True
+        try:
+            for n in range(1, self.max_vision_rounds + 1):
+                await self._emit("vision", round=n)
+                tm["vision_rounds"] = float(n)
+                t = time.perf_counter()
+                try:
+                    img = await self.desktop.screenshot(window_only=True)
+                except NotImplementedError:
+                    res.error = (
+                        "this app exposes no accessibility tree; vision mode needs the "
+                        "computer-use-linux backend"
+                    )
+                    return
+                tm["screenshot"] = tm.get("screenshot", 0.0) + (time.perf_counter() - t) * 1000
+                ex.frame = img
+                if n > 1:  # the tree may have changed; refresh text context (best effort)
+                    with contextlib.suppress(Exception):
+                        snap = await self._snapshot()
+                outcome = await self._plan_round(
+                    goal, snap, history, failure, res, image=img, vision=True
+                )
+                kind = outcome[0]
+                if kind == "done":
+                    res.ok, res.say = True, outcome[1]
+                    return
+                if kind == "abort":
+                    return
+                failure = None
+                if kind == "mismatch":
+                    res.replans += 1
+                    if res.replans > self.max_replans:
+                        res.error = f"gave up after {self.max_replans} replans: {outcome[1].reason}"
+                        return
+                    failure = outcome[1]
+                    await self._emit("replan", mismatch=failure, n=res.replans)
+                if len([r for r in history if r.ok]) >= self.max_actions:
+                    res.error = "action limit reached"
+                    return
+                if self.vision_settle_ms:
+                    await asyncio.sleep(self.vision_settle_ms / 1000)
+            res.error = f"vision mode did not finish within {self.max_vision_rounds} rounds"
+        finally:
+            ex.pixel_mode = False
+            ex.frame = None
+
     async def _plan_round(
         self,
         goal: str,
@@ -353,13 +442,17 @@ class Agent:
         history: list[StepResult],
         failure: Mismatch | None,
         res: RunResult,
+        image: Image | None = None,
+        vision: bool = False,
     ) -> tuple:
         tm = res.timings_ms
+        planner = self.vision_planner if vision else self.planner
+        notes = self.notes.load(snap.app)
         q: asyncio.Queue = asyncio.Queue()
         t_plan = time.perf_counter()
 
         async def produce() -> None:
-            gen = self.planner.plan(goal, snap, history, failure)
+            gen = planner.plan(goal, snap, history, failure, image=image, notes=notes)
             try:
                 async for item in gen:
                     await q.put(item)
@@ -371,6 +464,8 @@ class Agent:
             finally:
                 await gen.aclose()
                 tm["plan_total"] = tm.get("plan_total", 0.0) + (time.perf_counter() - t_plan) * 1000
+                if planner.learned:
+                    self.notes.add(snap.app, planner.learned)
 
         task = asyncio.create_task(produce())
         first = True
@@ -394,6 +489,8 @@ class Agent:
                     await asyncio.wait({task}, timeout=0.3)
                     return ("done", item.say)
                 step: Step = item
+                if step.do == "look":
+                    return ("exhausted",) if vision else ("look",)
                 await self._emit("plan_step", step=step)
                 r = await self.executor.run_step(step, snap if use_snap else None)
                 use_snap = False
@@ -434,4 +531,9 @@ def from_env(
         )
     planner = LLM(pcfg)
     executor = LLM(ecfg) if ecfg.model and ecfg != pcfg else planner
-    return Agent(desktop, planner, executor, confirm=confirm, on_event=on_event, window=window)
+    vcfg = ModelConfig.from_env("vision")  # needs a model that accepts image input
+    vision = LLM(vcfg) if vcfg.model and vcfg != pcfg else planner
+    return Agent(
+        desktop, planner, executor, confirm=confirm, on_event=on_event, window=window,
+        vision_llm=vision,
+    )

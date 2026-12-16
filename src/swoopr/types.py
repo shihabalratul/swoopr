@@ -102,10 +102,11 @@ class ActionResult:
 class Image:
     """A screenshot as sent to a vision model.
 
-    ``width``/``height`` are the returned image's pixels (what the model sees). ``coord_width`` /
-    ``coord_height`` are the backend's input-coordinate pixels for the same area (0 = same as image).
-    ``window_relative``: the image is a crop of one window; coordinate clicks must be sent relative to it.
-    ``origin``: screen position of the crop's top-left in coordinate pixels, when known (needed by drag).
+    ``width``/``height`` are the returned image's pixels (what the model sees).
+    ``coord_width`` / ``coord_height`` are the backend's input-coordinate pixels for the same
+    area (0 = same as image). ``window_relative``: the image is a crop of one window; coordinate
+    clicks must be sent relative to it. ``origin``: screen position of the crop's top-left in
+    coordinate pixels, when known (needed by drag).
     """
 
     data: bytes
