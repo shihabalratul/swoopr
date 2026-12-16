@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import time
@@ -27,6 +28,10 @@ def make_key(goal: str, app: str | None) -> str:
     return f"{normalize_goal(goal)}|{(app or '').lower()}"
 
 
+def _key(goal: str, app: str | None, vision: bool) -> str:
+    return (VISION_PREFIX if vision else "") + make_key(goal, app)
+
+
 @dataclass
 class RecipeStep:
     step: Step
@@ -43,6 +48,11 @@ class Recipe:
     hits: int = 0
     fails: int = 0
     created: float = field(default_factory=time.time)
+    # vision recipes: pixel steps are only valid on the same-looking, same-size screen
+    vision: bool = False
+    first_thumb: bytes | None = None
+    last_thumb: bytes | None = None
+    size: tuple[int, int] | None = None  # (width, height) of the frames the steps refer to
 
     def to_json(self) -> dict:
         return {
@@ -53,6 +63,16 @@ class Recipe:
             "hits": self.hits,
             "fails": self.fails,
             "created": self.created,
+            **(
+                {
+                    "vision": True,
+                    "first_thumb": _b64(self.first_thumb),
+                    "last_thumb": _b64(self.last_thumb),
+                    "size": list(self.size) if self.size else None,
+                }
+                if self.vision
+                else {}
+            ),
             "steps": [
                 {
                     "step": s.step.model_dump(exclude_none=True),
@@ -68,7 +88,7 @@ class Recipe:
             RecipeStep(Step.model_validate(s["step"]), tuple(s["desc"]) if s.get("desc") else None)
             for s in d["steps"]
         ]
-        return cls(
+        r = cls(
             d["key"],
             d["goal"],
             d.get("app"),
@@ -78,6 +98,26 @@ class Recipe:
             d.get("fails", 0),
             d.get("created", 0.0),
         )
+        if d.get("vision"):
+            r.vision = True
+            r.first_thumb = _unb64(d.get("first_thumb"))
+            r.last_thumb = _unb64(d.get("last_thumb"))
+            r.size = tuple(d["size"]) if d.get("size") else None
+        return r
+
+
+def _b64(b: bytes | None) -> str | None:
+    return base64.b64encode(b).decode() if b else None
+
+
+def _unb64(s: str | None) -> bytes | None:
+    return base64.b64decode(s) if s else None
+
+
+VISION_PREFIX = "vision:"
+REPLAYABLE_PIXEL = frozenset(
+    {"click", "double_click", "right_click", "drag", "scroll", "type", "key", "shortcut"}
+)
 
 
 class ReplayCache:
@@ -102,8 +142,8 @@ class ReplayCache:
         except OSError:
             pass
 
-    def lookup(self, goal: str, app: str | None) -> Recipe | None:
-        d = self._load().get(make_key(goal, app))
+    def lookup(self, goal: str, app: str | None, *, vision: bool = False) -> Recipe | None:
+        d = self._load().get(_key(goal, app, vision))
         if not d:
             return None
         try:
@@ -161,15 +201,42 @@ class ReplayCache:
         self._save()
         return old
 
-    def mark_hit(self, goal: str, app: str | None) -> None:
-        d = self._load().get(make_key(goal, app))
+    def record_vision(
+        self,
+        goal: str,
+        app: str | None,
+        results: list[StepResult],
+        first_thumb: bytes | None,
+        last_thumb: bytes | None,
+        size: tuple[int, int],
+        say: str | None = None,
+    ) -> Recipe | None:
+        """Store a finished vision run: its pixel/keyboard steps plus the thumbnails of the
+        screen before and after, so a replay can check it starts and ends in the same place."""
+        results = [r for r in results if r.step.do not in {"say", "ask", "look", "wait_for"}]
+        if not results or not all(r.ok for r in results) or not first_thumb or not last_thumb:
+            return None
+        if any(r.step.do not in REPLAYABLE_PIXEL or r.step.target for r in results):
+            return None  # only pure pixel/keyboard runs replay blind
+        key = _key(goal, app, True)
+        old = self._load().get(key)
+        rec = Recipe(key, goal, app, [RecipeStep(r.step) for r in results], say)
+        rec.vision, rec.first_thumb, rec.last_thumb, rec.size = True, first_thumb, last_thumb, size
+        if old:
+            rec.hits = old.get("hits", 0)
+        self._load()[key] = rec.to_json()
+        self._save()
+        return rec
+
+    def mark_hit(self, goal: str, app: str | None, *, vision: bool = False) -> None:
+        d = self._load().get(_key(goal, app, vision))
         if d:
             d["hits"] = d.get("hits", 0) + 1
             d["fails"] = 0
             self._save()
 
-    def demote(self, goal: str, app: str | None) -> None:
-        d = self._load().get(make_key(goal, app))
+    def demote(self, goal: str, app: str | None, *, vision: bool = False) -> None:
+        d = self._load().get(_key(goal, app, vision))
         if d:
             d["fails"] = d.get("fails", 0) + 1
             self._save()

@@ -17,7 +17,7 @@ from swoopr.brain.decision import LazyDecider
 from swoopr.brain.executor import REASON_DECLINED, REASON_REFUSED, ConfirmFn, Executor
 from swoopr.brain.llm import LLM, Ledger
 from swoopr.brain.planner import Planner
-from swoopr.brain.replay import ReplayCache
+from swoopr.brain.replay import Recipe, ReplayCache
 from swoopr.brain.safety import SafetyPolicy
 from swoopr.brain.verifier import Verifier
 from swoopr.brain.vision import needs_vision
@@ -134,6 +134,7 @@ class Agent:
         vision_steps: int = 8,
         vision_settle_poll_ms: float = 200,
         vision_settle_ms: int = 250,
+        replay_tol: float = 3.0,
     ):
         self.desktop = desktop
         self.window = window  # explicit target (constructor); never overwritten
@@ -149,6 +150,8 @@ class Agent:
         self.vision = vision
         self.max_vision_rounds = max_vision_rounds
         self.vision_settle_ms = vision_settle_ms
+        self.replay_tol = replay_tol
+        self._last_frame: Image | None = None
         self.notes = notes if notes is not None else AppNotes()
         self.executor = Executor(
             desktop,
@@ -302,6 +305,21 @@ class Agent:
                     self.replay.patch(goal, app, 0, history, ex.known)
                 return
 
+        # 1b. vision replay: a remembered pixel run, if the screen looks like it did then
+        if recipe is None and self.vision:
+            vrec = self.replay.lookup(goal, app or self.target_window, vision=True)
+            if vrec is not None:
+                handled = await self._vision_replay(goal, app or self.target_window, vrec,
+                                                    history, res)
+                if handled:
+                    return
+                if history:  # replay acted but ended elsewhere: let vision planning finish
+                    snap = await self._snapshot()
+                    await self._emit("route", route="vision", reason="replay mismatch")
+                    await self._vision_loop(goal, snap, history, None, res, force=True)
+                    return
+                recipe = vrec  # screen did not match: skip the direct path, plan as usual
+
         # 2. direct-action fast path
         if recipe is None:
             step = parse_direct(goal)
@@ -390,6 +408,60 @@ class Agent:
             rec = self.replay.record(goal, app, ok_steps, self.executor.known, res.say)
         res.recorded = rec is not None
 
+    async def _vision_replay(
+        self,
+        goal: str,
+        app: str | None,
+        rec: Recipe,
+        history: list[StepResult],
+        res: RunResult,
+    ) -> bool:
+        """Replay a recorded vision run without any model call. Only starts when the screen
+        looks like the recorded first frame (same size, small thumbnail diff); the screen is
+        let settle between steps, and the final frame must look like the recorded one.
+        High-risk steps still go through the executor's confirmation policy."""
+        ex, tm = self.executor, res.timings_ms
+        t = time.perf_counter()
+        try:
+            img = await self._settled_frame(res)
+        except Exception:  # noqa: BLE001 - no frames: cannot replay pixels
+            return False
+        tm["screenshot"] = tm.get("screenshot", 0.0) + (time.perf_counter() - t) * 1000
+        first = Image(b"", img.width, img.height, thumb=rec.first_thumb)
+        if rec.size != (img.width, img.height) or not img.thumb or img.differs(
+            first, tol=self.replay_tol
+        ):
+            await self._emit("vision_replay_skip", reason="screen differs")
+            return False
+        await self._emit("route", route="replay", steps=len(rec.steps), vision=True)
+        ex.pixel_mode = True
+        try:
+            for i, rs in enumerate(rec.steps):
+                if i:
+                    img = await self._settled_frame(res)
+                ex.frame = img
+                r = await ex.run_step(rs.step)
+                res.steps.append(r)
+                history.append(r)
+                await self._emit("step", result=r)
+                if not r.ok:
+                    if self._abort(r, res):
+                        return True
+                    self.replay.demote(goal, app, vision=True)
+                    return False
+            img = await self._settled_frame(res)
+        finally:
+            ex.pixel_mode = False
+            ex.frame = None
+        last = Image(b"", img.width, img.height, thumb=rec.last_thumb)
+        if img.differs(last, tol=self.replay_tol):
+            self.replay.demote(goal, app, vision=True)
+            await self._emit("vision_replay_mismatch")
+            return False
+        res.ok, res.route, res.say = True, "replay", rec.say
+        self.replay.mark_hit(goal, app, vision=True)
+        return True
+
     async def _vision_loop(
         self,
         goal: str,
@@ -402,6 +474,10 @@ class Agent:
         """Screenshot -> plan (<=3 pixel/keyboard steps) -> execute -> repeat until Done."""
         ex, tm = self.executor, res.timings_ms
         ex.pixel_mode = True
+        start = len(history)
+        recordable = start == 0 and failure is None  # the whole run is this vision loop
+        first_img: Image | None = None
+        self._last_frame = None
         try:
             for n in range(1, self.max_vision_rounds + 1):
                 await self._emit("vision", round=n)
@@ -417,6 +493,9 @@ class Agent:
                     return
                 tm["screenshot"] = tm.get("screenshot", 0.0) + (time.perf_counter() - t) * 1000
                 ex.frame = img
+                if first_img is None:
+                    first_img = img
+                self._last_frame = img  # replaced by the post-action frame if one is taken
                 if n > 1:  # the tree may have changed; refresh text context (best effort)
                     with contextlib.suppress(Exception):
                         snap = await self._snapshot()
@@ -433,6 +512,8 @@ class Agent:
                     kind = "exhausted"
                 if kind == "done":
                     res.ok, res.say = True, outcome[1]
+                    if recordable and res.replans == 0 and first_img is not None:
+                        await self._record_vision(goal, snap, history[start:], first_img, res)
                     return
                 if kind == "abort":
                     return
@@ -480,7 +561,27 @@ class Agent:
             return True
         tm = res.timings_ms
         tm["screenshot"] = tm.get("screenshot", 0.0) + (time.perf_counter() - t) * 1000
+        self._last_frame = after
         return after.differs(before, tol=0.0)
+
+    async def _record_vision(
+        self, goal: str, snap: Snapshot, steps: list[StepResult], first: Image, res: RunResult
+    ) -> None:
+        if not first.thumb or not steps:
+            return
+        last = self._last_frame
+        if last is None:
+            try:
+                last = await self.desktop.screenshot(window_only=True)
+            except Exception:  # noqa: BLE001
+                return
+        if (last.width, last.height) != (first.width, first.height):
+            return
+        app = snap.app or self.target_window
+        rec = self.replay.record_vision(
+            goal, app, steps, first.thumb, last.thumb, (first.width, first.height), res.say
+        )
+        res.recorded = rec is not None
 
     async def _plan_round(
         self,
