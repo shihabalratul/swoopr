@@ -10,7 +10,7 @@ from swoopr.brain.executor import Executor
 from swoopr.brain.planner import Learn, build_messages, parse_line
 from swoopr.brain.replay import ReplayCache
 from swoopr.brain.vision import needs_vision
-from swoopr.types import Image, Snapshot, Step
+from swoopr.types import Image, Rect, Snapshot, Step
 
 
 def snap(elements, app="kdenlive"):
@@ -42,7 +42,10 @@ def test_needs_vision_ignores_window_decorations():
 def test_needs_vision_false_with_real_controls():
     els = [el(f"e{i}", "button", f"B{i}") for i in range(3)]
     assert not needs_vision(snap(els))
-    assert needs_vision(snap(els[:2]))
+    assert not needs_vision(snap(els[:2]))  # a small real dialog stays in tree mode
+    frame = el("f", "frame", "Editor", bounds=Rect(0, 0, 1000, 800))
+    canvas = el("c", "drawing-area", None, actions=(), bounds=Rect(0, 100, 1000, 600))
+    assert needs_vision(snap([frame, canvas, *els[:2]]))  # few controls + big custom canvas
 
 
 # --------------------------------------------------------------------------- messages
