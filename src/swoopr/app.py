@@ -223,7 +223,12 @@ async def run_app(lang: str | None = None) -> int:
         log.parent.mkdir(parents=True, exist_ok=True)
         sys.stdout = sys.stderr = open(log, "a", buffering=1)  # noqa: SIM115, ASYNC230
         print(f"--- swoopr app start {time.strftime('%Y-%m-%d %H:%M:%S')}", flush=True)
-    if send("ping") is not None:
+    import fcntl
+
+    lock = open(socket_path().with_suffix(".lock"), "w")  # noqa: SIM115, ASYNC230
+    try:  # one app per user, even when two starts race (shortcut + menu at once)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
         print("Swoopr is already running.")
         return 0
     from swoopr.agent import from_env
