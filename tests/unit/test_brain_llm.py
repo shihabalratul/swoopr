@@ -1,6 +1,7 @@
 import json
 import math
 
+import httpx
 import pytest
 from test_brain_support import SECRET, FakeServer
 
@@ -147,3 +148,77 @@ async def test_openrouter_requests_usage_and_require_parameters(tmp_path):
 
 def test_softmax_empty():
     assert softmax_logprobs({}) == {}
+
+
+def _capture(tmp_path, base, reject=False, **cfg):
+    seen = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        seen.append(body)
+        if reject and ("reasoning" in body or "reasoning_effort" in body):
+            return httpx.Response(400, text="Unsupported parameter: reasoning")
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    llm = LLM(
+        ModelConfig(base, "m", None, **cfg),
+        transport=httpx.MockTransport(handler),
+        cache_dir=tmp_path,
+    )
+    return llm, seen
+
+
+async def test_reasoning_off_default_openrouter(tmp_path):
+    llm, seen = _capture(tmp_path, "https://openrouter.ai/api/v1")
+    await llm.complete([{"role": "user", "content": "x"}])
+    assert seen[0]["reasoning"] == {"enabled": False}
+
+
+async def test_reasoning_effort_and_default_modes(tmp_path):
+    llm, seen = _capture(tmp_path, "https://openrouter.ai/api/v1", reasoning="high")
+    await llm.complete([{"role": "user", "content": "x"}])
+    assert seen[0]["reasoning"] == {"effort": "high"}
+    llm, seen = _capture(tmp_path, "https://openrouter.ai/api/v1", reasoning="default")
+    await llm.complete([{"role": "user", "content": "x"}])
+    assert "reasoning" not in seen[0]
+
+
+async def test_reasoning_other_host_only_effort(tmp_path):
+    llm, seen = _capture(tmp_path, "http://x/v1")
+    await llm.complete([{"role": "user", "content": "x"}])
+    assert "reasoning" not in seen[0] and "reasoning_effort" not in seen[0]
+    llm, seen = _capture(tmp_path, "http://x/v1", reasoning="low")
+    await llm.complete([{"role": "user", "content": "x"}])
+    assert seen[0]["reasoning_effort"] == "low"
+
+
+async def test_reasoning_rejected_retries_once_and_is_cached(tmp_path):
+    llm, seen = _capture(tmp_path, "https://openrouter.ai/api/v1", reject=True)
+    assert await llm.complete([{"role": "user", "content": "x"}]) == "ok"
+    assert "reasoning" in seen[0] and "reasoning" not in seen[1]
+    n = len(seen)
+    await llm.complete([{"role": "user", "content": "x"}])
+    assert len(seen) == n + 1 and "reasoning" not in seen[-1]
+    llm2, seen2 = _capture(tmp_path, "https://openrouter.ai/api/v1", reject=True)
+    await llm2.complete([{"role": "user", "content": "x"}])
+    assert len(seen2) == 1 and "reasoning" not in seen2[0]  # cached on disk
+
+
+async def test_reasoning_rejected_stream_retries(tmp_path):
+    calls = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append(body)
+        if "reasoning" in body:
+            return httpx.Response(400, text="reasoning not supported")
+        sse = 'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
+        return httpx.Response(200, text=sse)
+
+    llm = LLM(
+        ModelConfig("https://openrouter.ai/api/v1", "m"),
+        transport=httpx.MockTransport(handler),
+        cache_dir=tmp_path,
+    )
+    out = [c async for c in llm.stream([{"role": "user", "content": "x"}])]
+    assert out == ["hi"] and len(calls) == 2

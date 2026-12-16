@@ -7,6 +7,7 @@ never logged, repr'd or included in error messages.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import time
@@ -36,6 +37,7 @@ class Caps:
     logprobs: bool = False
     prefill: bool = False  # trailing assistant message is continued, not replied to
     probed: bool = False
+    reasoning_param: bool = True  # False once the provider rejected the reasoning parameter
 
 
 @dataclass
@@ -79,6 +81,10 @@ class Ledger:
         }
 
 
+def _without_reasoning(body: dict) -> dict:
+    return {k: v for k, v in body.items() if k not in ("reasoning", "reasoning_effort")}
+
+
 def _caps_key(base_url: str, model: str) -> str:
     return f"{base_url.rstrip('/')}|{model}"
 
@@ -102,6 +108,8 @@ class LLM:
         self.max_retries = max_retries
         self._cache_file = (cache_dir or DATA_DIR) / "llm_caps.json"
         self._caps: Caps | None = None
+        _c = self._load_caps()
+        self._reasoning_ok = _c.reasoning_param if _c else True
         self._openrouter = "openrouter.ai" in (urlparse(cfg.base_url).hostname or "")
         headers = {"Content-Type": "application/json"}
         if cfg.api_key:
@@ -129,11 +137,39 @@ class LLM:
             "temperature": extra.pop("temperature", 0),
         }
         body.update({k: v for k, v in extra.items() if v is not None})
+        body.update(self._reasoning_params())
         if self._openrouter:
             body["usage"] = {"include": True}
             if body.get("logprobs"):
                 body["provider"] = {"require_parameters": True}
         return body
+
+    def _reasoning_params(self) -> dict[str, Any]:
+        """Hidden-reasoning control (SWOOPR_REASONING): off by default for speed."""
+        mode = (self.cfg.reasoning or "off").lower()
+        if mode == "default" or not self._reasoning_ok:
+            return {}
+        if self._openrouter:
+            if mode == "off":
+                return {"reasoning": {"enabled": False}}
+            if mode in ("low", "medium", "high"):
+                return {"reasoning": {"effort": mode}}
+            return {}
+        if mode in ("low", "medium", "high"):
+            return {"reasoning_effort": mode}
+        return {}
+
+    def _drop_reasoning(self, status: int, text: str) -> bool:
+        """True if a 400 rejected the reasoning param: disable it, cache that, caller retries."""
+        if status != 400 or not self._reasoning_ok or not self._reasoning_params():
+            return False
+        if "reasoning" not in text.lower():
+            return False
+        self._reasoning_ok = False
+        caps = self._caps or self._load_caps() or Caps()
+        caps.reasoning_param = False
+        self._save_caps(caps)
+        return True
 
     def _record(self, kind: str, usage: dict | None, t0: float, ttft: float | None) -> Usage:
         usage = usage or {}
@@ -160,6 +196,9 @@ class LLM:
             else:
                 if r.status_code < 400:
                     return r.json()
+                if self._drop_reasoning(r.status_code, r.text):
+                    body = _without_reasoning(body)
+                    continue
                 last = LLMError(r.status_code, r.text)
                 if r.status_code not in (429, 500, 502, 503, 504):
                     raise last
@@ -169,6 +208,20 @@ class LLM:
         raise last
 
     # ------------------------------------------------------------------ public API
+    @contextlib.asynccontextmanager
+    async def _open_stream(self, body: dict):
+        """POST a streaming request; on a 400 about reasoning retry once without the param."""
+        for attempt in (0, 1):
+            async with self._client.stream("POST", "chat/completions", json=body) as r:
+                if r.status_code >= 400:
+                    await r.aread()
+                    if attempt == 0 and self._drop_reasoning(r.status_code, r.text):
+                        body = _without_reasoning(body)
+                        continue
+                    raise LLMError(r.status_code, r.text)
+                yield r
+                return
+
     async def stream(
         self,
         messages: Messages,
@@ -190,10 +243,7 @@ class LLM:
         ttft: float | None = None
         usage: dict | None = None
         try:
-            async with self._client.stream("POST", "chat/completions", json=body) as r:
-                if r.status_code >= 400:
-                    await r.aread()
-                    raise LLMError(r.status_code, r.text)
+            async with self._open_stream(body) as r:
                 async for line in r.aiter_lines():
                     if not line.startswith("data:"):
                         continue  # comments / keep-alives
@@ -270,7 +320,7 @@ class LLM:
         if cached and cached.probed:
             self._caps = cached
             return cached
-        caps = Caps(probed=True)
+        caps = Caps(probed=True, reasoning_param=self._reasoning_ok)
         probe = [
             {"role": "user", "content": "Pick one letter, A or B. Reply with the letter only."},
             {"role": "assistant", "content": "Answer:"},
@@ -293,6 +343,7 @@ class LLM:
                 caps.prefill = True
             except LLMError:
                 pass
+        caps.reasoning_param = self._reasoning_ok
         self._caps = caps
         self._save_caps(caps)
         return caps

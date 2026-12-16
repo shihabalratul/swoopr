@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections.abc import Awaitable, Callable
 
 from swoopr.desktop.base import Desktop
 from swoopr.types import Cond, Element, Mismatch, Snapshot, Step
@@ -104,6 +105,7 @@ class Verifier:
         before: Snapshot | None = None,
         wait_ms: int = 800,
         first: Snapshot | None = None,
+        snapshot_fn: Callable[[], Awaitable[Snapshot]] | None = None,
     ) -> tuple[Mismatch | None, Snapshot | None]:
         """Poll snapshots until ``step.expect`` holds or ``wait_ms`` elapse.
 
@@ -123,7 +125,7 @@ class Verifier:
             if time.perf_counter() >= deadline:
                 break
             await asyncio.sleep(self.poll_ms / 1000)
-            snap = await desktop.snapshot()
+            snap = await (snapshot_fn() if snapshot_fn else desktop.snapshot())
         obs = snap.to_prompt(1500) if snap else ""
         return (
             Mismatch(step_id=step.id, reason="expectation failed: " + "; ".join(bad), observed=obs),

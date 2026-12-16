@@ -48,6 +48,8 @@ class ModelConfig:
     base_url: str
     model: str
     api_key: str | None = field(default=None, repr=False)  # never printed
+    # off | low | medium | high | default  (SWOOPR_REASONING; "default" = provider default)
+    reasoning: str = "off"
 
     @classmethod
     def from_env(cls, role: str) -> ModelConfig:
@@ -66,4 +68,9 @@ class ModelConfig:
                 if host in base:
                     key = os.environ.get(env)
                     break
-        return cls(base_url=base.rstrip("/"), model=model, api_key=key)
+        reasoning = (
+            os.environ.get(f"SWOOPR_{r}_REASONING") or os.environ.get("SWOOPR_REASONING") or "off"
+        )
+        return cls(
+            base_url=base.rstrip("/"), model=model, api_key=key, reasoning=reasoning.strip().lower()
+        )

@@ -114,8 +114,10 @@ class Executor:
         min_conf: float = 0.4,
         confirm_conf: float = 0.6,
         expect_wait_ms: int = 800,
+        snapshot_fn: Callable[[], Awaitable[Snapshot]] | None = None,
     ):
         self.desktop = desktop
+        self.snapshot_fn = snapshot_fn  # agent-level snapshot helper (window targeting)
         self.decider = decider
         self.verifier = verifier or Verifier()
         self.policy = policy or SafetyPolicy()
@@ -236,7 +238,7 @@ class Executor:
         t0 = time.perf_counter()
         direct = step.do in DIRECT_ACTIONS
         if not direct and snap is None:
-            snap = await self.desktop.snapshot()
+            snap = await (self.snapshot_fn() if self.snapshot_fn else self.desktop.snapshot())
         if snap is not None:
             self.remember(snap)
         t["snapshot"] = (time.perf_counter() - t0) * 1000
@@ -294,7 +296,7 @@ class Executor:
         t3 = time.perf_counter()
         wait = max(self.expect_wait_ms, 2000) if step.do == "wait_for" else self.expect_wait_ms
         mm, post = await self.verifier.check_expect(
-            step, self.desktop, snap, wait_ms=wait, first=res.snapshot
+            step, self.desktop, snap, wait_ms=wait, first=res.snapshot, snapshot_fn=self.snapshot_fn
         )
         t["verify"] = (time.perf_counter() - t3) * 1000
         post = post or res.snapshot
