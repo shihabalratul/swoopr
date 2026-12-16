@@ -1,0 +1,11 @@
+{
+  "name": "swoopr",
+  "owner": { "name": "Swoopr contributors" },
+  "plugins": [
+    {
+      "name": "swoopr",
+      "source": "./integrations/claude-plugin",
+      "description": "Operate your Linux desktop by voice or text through accessibility APIs"
+    }
+  ]
+}
