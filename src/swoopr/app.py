@@ -1,0 +1,236 @@
+"""The always-on Swoopr app: the Horizon lip sits on the bottom edge; press the shortcut (default
+Super+/) or click the lip, say what you want, and Swoopr does it. No terminal, no typing.
+
+- One instance per user, controlled through a unix socket ($XDG_RUNTIME_DIR/swoopr.sock):
+  ``swoopr wake`` (what the shortcut runs) opens the mic for ONE command; pressing it again while
+  Swoopr listens or works cancels that.
+- The mic is only open while the lip shows "listen": nothing is heard otherwise.
+- Risky steps raise the confirm shelf and wait for a spoken "yes" (anything else = no).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import re
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+YES = re.compile(r"^\W*(yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|confirm|confirmed|correct)\b",
+                 re.I)
+
+
+def socket_path() -> Path:
+    base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/swoopr-{os.getuid()}"
+    return Path(base) / "swoopr.sock"
+
+
+def is_yes(text: str | None) -> bool:
+    return bool(text and YES.match(text.strip()))
+
+
+class VoiceInput:
+    """Opens the mic for exactly one utterance (VAD start -> end -> transcript)."""
+
+    def __init__(self, engine: Any, device: str | int | None = None) -> None:
+        self.engine = engine
+        self.device = device
+        self.loaded = False
+
+    async def load(self) -> None:
+        if not self.loaded:
+            await asyncio.to_thread(self.engine.load)
+            self.loaded = True
+
+    async def listen_once(self, start_timeout: float = 6.0, max_s: float = 20.0,
+                          cancel: threading.Event | None = None) -> str | None:
+        await self.load()
+        return await asyncio.to_thread(self._capture, start_timeout, max_s,
+                                       cancel or threading.Event())
+
+    def _capture(self, start_timeout: float, max_s: float, cancel: threading.Event) -> str | None:
+        from swoopr.voice.listener import Listener
+        from swoopr.voice.mic import Microphone
+
+        out: list[str | None] = [None]
+        started, done = threading.Event(), threading.Event()
+
+        def final(text: str) -> None:
+            out[0] = text
+            done.set()
+
+        lis = Listener(self.engine, on_speech_start=started.set, on_final=final)
+        mic = Microphone(self.device)
+        mic.start()
+        t0 = time.monotonic()
+        try:
+            for chunk in mic.chunks():
+                lis.process(chunk)
+                el = time.monotonic() - t0
+                if done.is_set() or cancel.is_set() or el > max_s:
+                    break
+                if not started.is_set() and el > start_timeout:
+                    break  # pressed the shortcut but said nothing
+        finally:
+            mic.stop()
+            if not done.is_set():
+                with contextlib.suppress(Exception):
+                    self.engine.cancel()
+        return out[0]
+
+
+class SwooprApp:
+    def __init__(self, agent: Any, voice: VoiceInput, overlay: Any) -> None:
+        self.agent = agent
+        self.voice = voice
+        self.overlay = overlay
+        self.task: asyncio.Task | None = None
+        self._cancel = threading.Event()
+        agent.executor.confirm = self.confirm
+        if overlay is not None:
+            overlay.on_event = self._on_overlay_event
+
+    async def _lip(self, state: str) -> None:
+        if self.overlay is not None:
+            with contextlib.suppress(Exception):
+                await self.overlay.lip(state)
+
+    def _on_overlay_event(self, ev: dict) -> None:
+        if ev.get("event") == "click" and ev.get("button", 1) == 1:
+            self.wake()
+
+    def wake(self) -> str:
+        """Shortcut / lip click: start one command, or cancel the one in progress."""
+        if self.task is not None and not self.task.done():
+            self._cancel.set()
+            self.task.cancel()
+            return "cancelled"
+        self._cancel = threading.Event()
+        self.task = asyncio.ensure_future(self.session())
+        return "listening"
+
+    async def session(self) -> None:
+        try:
+            await self._lip("listen")
+            warm = asyncio.ensure_future(self.agent.warm())  # reopen idle streams meanwhile
+            text = await self.voice.listen_once(cancel=self._cancel)
+            if not text or not text.strip():
+                return
+            print(f"> {text}", flush=True)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(warm, 2.0)
+            res = await self.agent.run(text)
+            print(f"  {'done' if res.ok else 'FAILED'}: {res.say or res.error or ''}", flush=True)
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:  # noqa: BLE001 - the app must keep running
+            print(f"  error: {type(e).__name__}: {e}", flush=True)
+        finally:
+            await self._lip("idle")
+
+    async def confirm(self, question: str) -> bool:
+        """Risky step: the executor already raised the confirm shelf; wait for a spoken yes."""
+        print(f"  confirm? {question}", flush=True)
+        text = await self.voice.listen_once(start_timeout=8.0, max_s=10.0, cancel=self._cancel)
+        ok = is_yes(text)
+        print(f"  heard {text!r} -> {'yes' if ok else 'no'}", flush=True)
+        return ok
+
+    async def serve(self) -> None:
+        path = socket_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(FileNotFoundError):
+            path.unlink()
+
+        async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+            try:
+                cmd = (await asyncio.wait_for(r.readline(), 2)).decode().strip()
+                if cmd == "wake":
+                    reply = self.wake()
+                elif cmd == "quit":
+                    reply = "bye"
+                    asyncio.get_running_loop().call_later(0.1, self._stop.set)
+                else:
+                    reply = "pong"
+                w.write((reply + "\n").encode())
+                await w.drain()
+            finally:
+                w.close()
+
+        self._stop = asyncio.Event()
+        server = await asyncio.start_unix_server(handle, path=str(path))
+        os.chmod(path, 0o600)
+        await self._lip("idle")
+        print("Swoopr is ready: press the shortcut or click the lip, then speak.", flush=True)
+        async with server:
+            await self._stop.wait()
+
+
+def send(cmd: str, timeout: float = 2.0) -> str | None:
+    """Send one command to the running app; None if it is not running."""
+    import socket
+
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(str(socket_path()))
+        s.sendall((cmd + "\n").encode())
+        return s.recv(256).decode().strip()
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
+def wake_or_start() -> int:
+    """What the shortcut runs: wake the app, starting it first if needed."""
+    r = send("wake")
+    if r is not None:
+        return 0
+    import subprocess
+
+    log = open(os.devnull, "w")  # noqa: SIM115 - handed to the child
+    subprocess.Popen([sys.executable, "-m", "swoopr", "app"], stdin=subprocess.DEVNULL,
+                     stdout=log, stderr=log, start_new_session=True)
+    for _ in range(150):  # up to ~30 s: first start loads the speech model
+        time.sleep(0.2)
+        if send("wake") is not None:
+            return 0
+    print("Swoopr did not start; run `swoopr doctor`.", file=sys.stderr)
+    return 1
+
+
+async def run_app(lang: str | None = None) -> int:
+    from swoopr.config import load_env
+    from swoopr.env import recover_session_env
+
+    load_env()
+    recover_session_env()
+    if send("ping") is not None:
+        print("Swoopr is already running.")
+        return 0
+    from swoopr.agent import from_env
+    from swoopr.desktop import get_desktop
+    from swoopr.voice.registry import create_engine
+
+    d = get_desktop()
+    if asyncio.iscoroutine(d):
+        d = await d
+    await d.start()
+    agent = from_env(d)
+    voice = VoiceInput(create_engine(lang or os.environ.get("SWOOPR_LANG", "en")))
+    app = SwooprApp(agent, voice, agent.overlay)
+    await asyncio.gather(agent.warm(), voice.load())
+    try:
+        await app.serve()
+    finally:
+        if agent.overlay is not None:
+            await agent.overlay.close()
+        await d.close()
+        with contextlib.suppress(FileNotFoundError):
+            socket_path().unlink()
+    return 0

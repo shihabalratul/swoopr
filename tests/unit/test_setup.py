@@ -5,7 +5,7 @@ import pytest
 
 from swoopr import settings
 from swoopr.setup import Ctx, RunResult, apply, detect_desktop, flow, plan, registry, status_all
-from swoopr.setup.capabilities import UINPUT_RULE_PATH
+from swoopr.setup.capabilities import KB_PATH, UINPUT_RULE_PATH
 
 
 @pytest.fixture(autouse=True)
@@ -203,14 +203,40 @@ def test_autostart_roundtrip(tmp_path):
     assert cap.check(ctx).state == "disabled"
     assert cap.enable(ctx).ok
     f = tmp_path / "autostart" / "swoopr.desktop"
-    assert "Exec=swoopr listen" in f.read_text() and cap.check(ctx).state == "enabled"
+    txt = f.read_text()
+    assert "swoopr-wake --start-only" in txt and cap.check(ctx).state == "enabled"
+    assert (tmp_path / "swoopr" / "swoopr-wake").exists()
     assert cap.disable(ctx).state == "disabled" and not f.exists()
 
 
-def test_hotkey_stub(tmp_path):
+def test_hotkey_adds_gnome_shortcut_and_menu_entry(tmp_path):
     cap = registry()["hotkey"]
-    assert cap.check(mkctx(tmp_path)).state == "unavailable"
-    assert not cap.enable(mkctx(tmp_path)).ok
+    runner = Fake({"gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings":
+                   RunResult(0, "['/org/x/']\n")})
+    ctx = mkctx(tmp_path, runner)
+    assert cap.check(ctx).state == "disabled"
+    r = cap.enable(ctx)
+    assert r.ok and "Super+/" in r.message
+    sets = [c for c in runner.calls if c[:2] == ["gsettings", "set"]]
+    assert sets[2][3:] == ["binding", "<Super>slash"]
+    assert "swoopr-wake" in sets[1][4]
+    assert sets[3][3:] == ["custom-keybindings", str(["/org/x/", KB_PATH])]
+    assert (tmp_path / ".local/share/applications/swoopr.desktop").exists()
+
+
+def test_hotkey_elsewhere_is_unavailable(tmp_path):
+    cap = registry()["hotkey"]
+    ctx = mkctx(tmp_path, desktop="KDE")
+    assert cap.check(ctx).state == "unavailable" and not cap.enable(ctx).ok
+
+
+def test_wake_script_starts_in_container_and_keeps_dev_env(tmp_path):
+    from swoopr.setup.launcher import start_command
+
+    (tmp_path / ".env").write_text("")
+    argv = start_command({"CONTAINER_ID": "ubuntu"}, cwd=str(tmp_path), python="/v/bin/python")
+    assert argv[:5] == ["distrobox", "enter", "-n", "ubuntu", "--"]
+    assert argv[-1] == f"cd {tmp_path} && exec /v/bin/python -m swoopr app"
 
 
 def test_pkexec_missing_fallback(tmp_path):

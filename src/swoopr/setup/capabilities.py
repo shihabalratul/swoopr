@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+from pathlib import Path
 
 from swoopr.doctor import UINPUT_FIX
 from swoopr.setup.core import UI, Capability, Ctx, Result, Status
@@ -263,10 +264,26 @@ class VoiceModel(Capability):
         return Result(True, "enabled", f"Speech model ready ({name}).")
 
 
+def _swoopr_dir(ctx: Ctx) -> Path:
+    d = ctx.env.get("SWOOPR_CONFIG_DIR")
+    return Path(d) if d else ctx.config_home / "swoopr"
+
+
+def _wake_script(ctx: Ctx) -> Path:
+    from swoopr.setup.launcher import start_command, write_wake_script
+
+    return write_wake_script(_swoopr_dir(ctx), start_command(ctx.env))
+
+
+def _data_home(ctx: Ctx) -> Path:
+    x = ctx.env.get("XDG_DATA_HOME")
+    return Path(x) if x else Path(ctx.env.get("HOME") or Path.home()) / ".local" / "share"
+
+
 class Autostart(Capability):
     id = "autostart"
     title = "Start with my desktop"
-    why = "Has Swoopr ready in the background when you log in."
+    why = "Has Swoopr ready in the background when you log in (the lip on the bottom edge)."
 
     def _file(self, ctx: Ctx):
         return ctx.config_home / "autostart" / "swoopr.desktop"
@@ -276,30 +293,82 @@ class Autostart(Capability):
         return Status("enabled" if on else "disabled", str(self._file(ctx)))
 
     def user_step(self, ctx: Ctx, op: str, ui: UI) -> Result:
+        from swoopr.setup.launcher import menu_entry
+
         f = self._file(ctx)
         if op == "disable":
             f.unlink(missing_ok=True)
             return Result(True, "disabled", "Swoopr will not start automatically.")
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(
-            "[Desktop Entry]\nType=Application\nName=Swoopr\n"
-            "Comment=Voice-first desktop agent\nExec=swoopr listen\n"
-            "X-GNOME-Autostart-enabled=true\nTerminal=false\n"
-        )
+        f.write_text(menu_entry(_wake_script(ctx), start_only=True))
         return Result(True, "enabled", "Swoopr will start when you log in.")
+
+
+MEDIA_KEYS = "org.gnome.settings-daemon.plugins.media-keys"
+KB_PATH = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/swoopr/"
 
 
 class Hotkey(Capability):
     id = "hotkey"
-    title = "Global push-to-talk shortcut"
-    why = "Lets you start talking to Swoopr from any app with one key."
+    title = "Talk shortcut (Super+/)"
+    why = "Press it from any app, then say what you want. Also adds Swoopr to the app menu."
+
+    def _binding(self, ctx: Ctx) -> str:
+        from swoopr.setup.launcher import DEFAULT_HOTKEY
+
+        return ctx.env.get("SWOOPR_HOTKEY") or DEFAULT_HOTKEY
+
+    def _list(self, ctx: Ctx) -> list[str] | None:
+        from swoopr.setup.launcher import host
+
+        r = ctx.run(host(["gsettings", "get", MEDIA_KEYS, "custom-keybindings"], ctx.env))
+        if r.rc != 0:
+            return None
+        txt = r.stdout.strip().removeprefix("@as").strip()
+        return [x.strip().strip("'\"") for x in txt.strip("[]").split(",") if x.strip()]
 
     def check(self, ctx: Ctx) -> Status:
-        return Status("unavailable", "global shortcuts arrive with the Swoopr app")
+        if ctx.desktop != "gnome":
+            return Status("unavailable", "automatic shortcut setup is GNOME-only for now")
+        cur = self._list(ctx)
+        if cur is None:
+            return Status("unavailable", "cannot read GNOME shortcuts")
+        return Status("enabled" if KB_PATH in cur else "disabled", self._binding(ctx))
 
     def user_step(self, ctx: Ctx, op: str, ui: UI) -> Result:
-        return Result(False, "unavailable",
-                      "Global shortcuts come with the Swoopr app; not available yet.")
+        from swoopr.setup.launcher import host, menu_entry, wake_command
+
+        if ctx.desktop != "gnome":
+            return Result(False, "unavailable",
+                          "Automatic shortcut setup is GNOME-only for now. Click the lip instead.")
+        cur = self._list(ctx)
+        if cur is None:
+            return Result(False, "failed", "Could not read GNOME shortcuts.")
+        rel = f"{MEDIA_KEYS}.custom-keybinding:{KB_PATH}"
+        menu = _data_home(ctx) / "applications" / "swoopr.desktop"
+        if op == "disable":
+            new = [x for x in cur if x != KB_PATH]
+            ctx.run(host(["gsettings", "set", MEDIA_KEYS, "custom-keybindings", str(new)], ctx.env))
+            menu.unlink(missing_ok=True)
+            return Result(True, "disabled", "Shortcut removed.")
+        script = _wake_script(ctx)
+        steps = [
+            ["gsettings", "set", rel, "name", "Swoopr: talk"],
+            ["gsettings", "set", rel, "command", wake_command(script)],
+            ["gsettings", "set", rel, "binding", self._binding(ctx)],
+        ]
+        if KB_PATH not in cur:
+            steps.append(["gsettings", "set", MEDIA_KEYS, "custom-keybindings",
+                          str([*cur, KB_PATH])])
+        for argv in steps:
+            r = ctx.run(host(argv, ctx.env))
+            if r.rc != 0:
+                return Result(False, "failed",
+                              f"Could not set the shortcut: {r.stderr.strip()[:120]}")
+        menu.parent.mkdir(parents=True, exist_ok=True)
+        menu.write_text(menu_entry(script))
+        key = self._binding(ctx).replace("<Super>", "Super+").replace("slash", "/")
+        return Result(True, "enabled", f"Press {key} anywhere, then speak.")
 
 
 CAPABILITIES: list[Capability] = [

@@ -22,10 +22,6 @@ from swoopr.ui.scene import DEFAULT_TTL_S, KINDS, LIP
 APP = Path(__file__).with_name("overlay_app.py")
 
 
-class OverlayError(RuntimeError):
-    pass
-
-
 def overlay_command() -> list[str]:
     py = os.environ.get("SWOOPR_OVERLAY_PYTHON") or (
         SYSTEM_PYTHON if Path(SYSTEM_PYTHON).exists() else sys.executable
@@ -47,6 +43,9 @@ class Overlay:
         self.origin: tuple[int, int] = (0, 0)
         self.failed: str | None = None
         self.marks_until = 0.0  # loop time when the last mark is surely gone
+        self.on_event: Any = None  # called with {"event": "click", ...} from the overlay
+        self._waiting: dict[int, asyncio.Future] = {}
+        self._reader: asyncio.Task | None = None
 
     @property
     def available(self) -> bool:
@@ -73,6 +72,7 @@ class Overlay:
             await self.close()
             self.failed = "overlay did not start"
             return False
+        self._reader = asyncio.ensure_future(self._read())
         self.size = (int(ready.get("width", 0)), int(ready.get("height", 0)))
         self.origin = (int(ready.get("x", 0)), int(ready.get("y", 0)))
         return True
@@ -80,23 +80,48 @@ class Overlay:
     async def _send(self, cmd: dict[str, Any]) -> dict[str, Any]:
         if not await self.start():
             return {"ok": False, "error": self.failed}
-        async with self._lock:
-            assert self._proc and self._proc.stdin and self._proc.stdout
-            self._rid += 1
-            rid = self._rid
-            try:
+        assert self._proc and self._proc.stdin
+        self._rid += 1
+        rid = self._rid
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._waiting[rid] = fut
+        try:
+            async with self._lock:
                 self._proc.stdin.write((json.dumps({**cmd, "rid": rid}) + "\n").encode())
                 await self._proc.stdin.drain()
-                while True:
-                    line = await asyncio.wait_for(self._proc.stdout.readline(), self.timeout)
-                    if not line:
-                        raise OverlayError("overlay exited")
-                    r = json.loads(line)
-                    if r.get("rid") == rid:
-                        return r
-            except (OSError, ValueError, OverlayError, asyncio.TimeoutError) as e:
-                await self._kill()
-                return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+            return await asyncio.wait_for(fut, self.timeout)
+        except (OSError, asyncio.TimeoutError) as e:
+            await self._kill()
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        finally:
+            self._waiting.pop(rid, None)
+
+    async def _read(self) -> None:
+        """Replies go to their waiting call; events (e.g. a click on the lip) to ``on_event``."""
+        proc = self._proc
+        try:
+            while proc is not None and proc.stdout is not None:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if "event" in msg:
+                    if self.on_event is not None:
+                        with contextlib.suppress(Exception):
+                            r = self.on_event(msg)
+                            if asyncio.iscoroutine(r):
+                                asyncio.ensure_future(r)
+                    continue
+                fut = self._waiting.get(msg.get("rid"))
+                if fut is not None and not fut.done():
+                    fut.set_result(msg)
+        finally:
+            for fut in self._waiting.values():
+                if not fut.done():
+                    fut.set_result({"ok": False, "error": "overlay exited"})
 
     async def mark(self, kind: str, x: float, y: float, **kw: Any) -> dict[str, Any]:
         """Draw a mark in screen pixels. kind: circle (w = radius), box (w, h), underline (w),
@@ -135,6 +160,9 @@ class Overlay:
             await self._send({"cmd": "show"})
 
     async def _kill(self) -> None:
+        if self._reader is not None:
+            self._reader.cancel()
+            self._reader = None
         p, self._proc = self._proc, None
         if p is not None and p.returncode is None:
             with contextlib.suppress(ProcessLookupError):

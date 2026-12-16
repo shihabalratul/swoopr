@@ -10,7 +10,7 @@ import sys
 import time
 from typing import Any
 
-COMMANDS = ("run", "listen", "mcp", "doctor", "bench", "setup", "settings")
+COMMANDS = ("run", "listen", "mcp", "doctor", "bench", "setup", "settings", "app", "wake")
 
 
 def _version() -> str:
@@ -56,6 +56,10 @@ def build_parser() -> argparse.ArgumentParser:
     se = sub.add_parser("settings", help="show or change settings and permissions")
     se.add_argument("args", nargs="*", help="set KEY VALUE | permission ID on|off")
     se.add_argument("--json", action="store_true")
+
+    ap = sub.add_parser("app", help="the always-on app: Horizon lip, shortcut or click, then speak")
+    ap.add_argument("--lang", default=None, help="language code, e.g. en, de, fr")
+    sub.add_parser("wake", help="start talking to the running app (what the shortcut runs)")
 
     b = sub.add_parser("bench", help="time snapshot / planner / decision")
     b.add_argument("-n", type=int, default=5, help="snapshot repetitions")
@@ -382,6 +386,14 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_listen(args.lang, args.yes))
         if cmd == "bench":
             return asyncio.run(_bench(args.n, args.llm))
+        if cmd == "app":
+            from swoopr.app import run_app
+
+            return asyncio.run(run_app(args.lang))
+        if cmd == "wake":
+            from swoopr.app import wake_or_start
+
+            return wake_or_start()
     except KeyboardInterrupt:
         return 130
     except ImportError as e:

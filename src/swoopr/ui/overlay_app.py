@@ -228,8 +228,11 @@ class Overlay:
         self.win.move(self.geo.x, self.geo.y)
         self.win.resize(self.geo.width, self.geo.height)
         self.win.connect("draw", self.on_draw)
+        self.win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.win.connect("button-press-event", self.on_click)
         self.win.show_all()
-        self.win.input_shape_combine_region(cairo.Region())  # all clicks pass through
+        self.hit = None
+        self.update_hit()  # only the lip takes clicks; everything else passes through
         self.ticking = False
         self.pending_hide: list[str] = []
         GLib.io_add_watch(GLib.IOChannel.unix_new(sys.stdin.fileno()),
@@ -238,6 +241,23 @@ class Overlay:
         self.reply({"ready": True, "width": self.geo.width, "height": self.geo.height,
                     "x": self.geo.x, "y": self.geo.y})
         self.kick()
+
+    def update_hit(self) -> None:
+        """Clickable area = the lip at its target size, padded so the 7 px lip is easy to hit."""
+        w, h, _ = S.LIP[self.scene.lip]
+        if not w:
+            rect = None
+        else:
+            pw, ph = max(w, 96) + 16, max(h, 10) + 10
+            W, H = self.geo.width, self.geo.height
+            rect = cairo.RectangleInt(int((W - pw) / 2), int(H - ph), int(pw), int(ph))
+        if rect != self.hit:
+            self.hit = rect
+            self.win.input_shape_combine_region(cairo.Region(rect) if rect else cairo.Region())
+
+    def on_click(self, _w, ev) -> bool:
+        self.reply({"event": "click", "button": int(ev.button)})
+        return True
 
     def reply(self, d) -> None:
         sys.stdout.write(json.dumps(d) + "\n")
@@ -293,6 +313,8 @@ class Overlay:
                 return False
             had_marks = bool(self.scene.visible_marks(time.monotonic()))
             r = self.scene.apply(cmd, time.monotonic())
+            if cmd.get("cmd") == "lip":
+                self.update_hit()
             if cmd.get("cmd") == "hide" and had_marks:
                 self.pending_hide.append(rid)  # reply after the next frame without marks
                 self.kick()
