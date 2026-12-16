@@ -62,7 +62,7 @@ class FakeDesktop:
             snapshots = [snapshots]
         self._script = snapshots
         self._i = 0
-        self.advance_on: set[str] = set(advance_on or {"click", "type", "key", "set_value", "scroll", "launch", "open"})
+        self.advance_on: set[str] = set(advance_on or {"click", "drag", "type", "key", "set_value", "scroll", "launch", "open"})
         self.fail: set[str] = set(fail or ())  # action names that return ok=False
         self._windows = windows if windows is not None else [
             {"window_id": 1, "title": "Fake Window", "app_id": "fake-app", "focused": True}]
@@ -70,7 +70,7 @@ class FakeDesktop:
         self.target_window: str | None = None
         self.started = False
         self.closed = False
-        self.screenshot_image = Image(b"\xff\xd8\xff\xd9", 1, 1)
+        self.screenshot_image = Image(b"\xff\xd8\xff\xd9", 1, 1, coord_width=1, coord_height=1)  # settable: coord fields, window_relative, origin
 
     # ---- helpers
     @property
@@ -127,9 +127,17 @@ class FakeDesktop:
 
     async def click(
         self, target: str | tuple[int, int], *, button: Literal["left", "right", "middle"] = "left",
-        count: int = 1, observe: bool = False,
+        count: int = 1, observe: bool = False, relative: bool = False,
     ) -> ActionResult:
-        return self._record("click", target, observe, button=button, count=count)
+        kw: dict = {"button": button, "count": count}
+        if relative:
+            kw["relative"] = True
+        return self._record("click", target, observe, **kw)
+
+    async def drag(
+        self, start: tuple[int, int], end: tuple[int, int], *, relative: bool = False, observe: bool = False,
+    ) -> ActionResult:
+        return self._record("drag", (start, end), observe, relative=relative)
 
     async def type(self, text: str, *, into: str | None = None, observe: bool = False) -> ActionResult:
         return self._record("type", text, observe, into=into)

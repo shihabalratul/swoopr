@@ -83,6 +83,9 @@ class CulDesktop:
         self.last_call_ms: float = 0.0
         self.ready_blockers: list[str] = []
         self.target_window: str | None = None  # default window target for snapshot()
+        # Last screenshot's geometry: which window it cropped, where its origin is (if known).
+        self._shot: dict[str, Any] = {"window_id": None, "origin": None, "relative": False}
+        self._bg_unsupported = False  # server refused delivery="background" on this desktop
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -352,17 +355,58 @@ class CulDesktop:
                 snap = self._ingest(payload, ms=ms, max_nodes=self._st.max_nodes, window_id=self._st.window_id)
             return ActionResult(ok, detail, route=str(route) if route else None, snapshot=snap, latency_ms=ms)
 
+    @staticmethod
+    def _is_background_refusal(r: ActionResult) -> bool:
+        d = (r.detail or "").lower()
+        return not r.ok and ("background" in d or "delivery" in d)
+
+    async def _pixel_act(
+        self, tool: str, args: dict, *, observe: bool, background: bool,
+    ) -> ActionResult:
+        """Run a pixel tool; try delivery="background" first (user's pointer stays put), and
+        fall back to normal delivery (remembered) if the server refuses it."""
+        if background and not self._bg_unsupported:
+            r = await self._act(tool, {**args, "delivery": "background"}, element=None, observe=observe)
+            if not self._is_background_refusal(r):
+                return r
+            self._bg_unsupported = True
+            log.info("background delivery unavailable (%s); using normal delivery", r.detail[:120])
+        return await self._act(tool, args, element=None, observe=observe)
+
+    def _rel_window(self) -> int | None:
+        return self._shot["window_id"] if self._shot["window_id"] is not None else self._st.window_id
+
     async def click(
         self, target: str | tuple[int, int], *, button: Literal["left", "right", "middle"] = "left",
-        count: int = 1, observe: bool = False,
+        count: int = 1, observe: bool = False, relative: bool = False,
     ) -> ActionResult:
         args: dict[str, Any] = {"button": button, "click_count": count}
-        if self._st.window_id is not None and not isinstance(target, str):
-            args["window_id"] = self._st.window_id
         if isinstance(target, str):
             return await self._act("click", args, element=target, observe=observe)
         args["x"], args["y"] = int(target[0]), int(target[1])
+        if relative:
+            wid = self._rel_window()
+            if wid is None:
+                return ActionResult(False, "relative click needs a window screenshot first")
+            args["window_id"] = wid
+            args["relative"] = True
+            return await self._pixel_act("click", args, observe=observe, background=True)
+        if self._st.window_id is not None:
+            args["window_id"] = self._st.window_id
         return await self._act("click", args, element=None, observe=observe)
+
+    async def drag(
+        self, start: tuple[int, int], end: tuple[int, int], *, relative: bool = False, observe: bool = False,
+    ) -> ActionResult:
+        """Drag in screen capture pixels (CUL drag has no relative mode; window coords are converted)."""
+        sx, sy, ex, ey = int(start[0]), int(start[1]), int(end[0]), int(end[1])
+        if relative:
+            o = self._shot["origin"]
+            if o is None:
+                return ActionResult(False, "drag needs screen coordinates: take a full-screen screenshot")
+            sx, sy, ex, ey = sx + o[0], sy + o[1], ex + o[0], ey + o[1]
+        args = {"start_x": sx, "start_y": sy, "end_x": ex, "end_y": ey}
+        return await self._act("drag", args, element=None, observe=observe)
 
     async def type(self, text: str, *, into: str | None = None, observe: bool = False) -> ActionResult:
         return await self._act("type_text", {"text": text}, element=into, observe=observe)
@@ -374,9 +418,20 @@ class CulDesktop:
     async def key(self, combo: str, *, observe: bool = False) -> ActionResult:
         return await self._act("press_key", {"key": combo}, element=None, observe=observe)
 
-    async def scroll(self, target: str | None, dy: int, *, observe: bool = False) -> ActionResult:
-        """Scroll by ``dy`` pages (positive = down)."""
-        args = {"direction": "down" if dy >= 0 else "up", "pages": max(1, abs(dy))}
+    async def scroll(
+        self, target: str | None, dy: int, *, observe: bool = False,
+        at: tuple[int, int] | None = None, relative: bool = False,
+    ) -> ActionResult:
+        """Scroll by ``dy`` pages (positive = down); ``at`` scrolls at a pixel point instead."""
+        args: dict[str, Any] = {"direction": "down" if dy >= 0 else "up", "pages": max(1, abs(dy))}
+        if at is not None and target is None:
+            args["x"], args["y"] = int(at[0]), int(at[1])
+            if relative:
+                wid = self._rel_window()
+                if wid is None:
+                    return ActionResult(False, "relative scroll needs a window screenshot first")
+                args["window_id"] = wid
+                args["relative"] = True
         return await self._act("scroll", args, element=target, observe=observe)
 
     # ------------------------------------------------------------------ apps & windows
@@ -408,6 +463,7 @@ class CulDesktop:
             fw = await self._focused_window()
             if fw and fw.get("window_id") is not None:
                 args["window_id"] = fw["window_id"]
+                args["raise_window"] = False  # it is already focused: no raise, no 250 ms settle
         else:
             args["full_screen"] = True
         payload, images, _ = await self._call("screenshot", args)
@@ -415,11 +471,25 @@ class CulDesktop:
             raise CulError(payload.get("error") or payload.get("message") or "no screenshot returned")
         im = images[0]
         summary = payload.get("screenshot") if isinstance(payload.get("screenshot"), dict) else payload
+        cropped = bool(summary.get("cropped_to_window"))
+        if cropped:
+            origin = None  # CUL does not report a window crop's origin
+        elif summary.get("monitor_x") is not None and summary.get("monitor_y") is not None:
+            origin = (int(summary["monitor_x"]), int(summary["monitor_y"]))
+        else:
+            origin = (0, 0)
+        w, h = int(summary.get("width", 0)), int(summary.get("height", 0))
+        self._shot = {"window_id": args.get("window_id") if cropped else None,
+                      "origin": origin, "relative": cropped}
         return Image(
             data=base64.b64decode(im.data),
-            width=int(summary.get("width", 0)),
-            height=int(summary.get("height", 0)),
+            width=w,
+            height=h,
             mime=getattr(im, "mime_type", None) or "image/jpeg",
+            coord_width=int(summary.get("coordinate_width") or w),
+            coord_height=int(summary.get("coordinate_height") or h),
+            window_relative=cropped,
+            origin=origin,
         )
 
     async def doctor(self) -> dict:

@@ -118,3 +118,102 @@ def test_resolve_app(q, want):
 
 def test_resolve_app_none():
     assert launch.resolve_app("zzzzqqq", APPS) is None
+
+
+# ---- vision mode: pixel input -------------------------------------------------------------
+import base64  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from swoopr.desktop.atspi import AtspiDesktop  # noqa: E402
+
+
+class ShotScripted(Scripted):
+    """Like Scripted but screenshot calls also return one image block."""
+
+    async def _call(self, name, args=None):
+        p, _, ms = await super()._call(name, args)
+        imgs = [SimpleNamespace(data=base64.b64encode(b"jpg").decode(), mime_type="image/jpeg")] if name == "screenshot" else []
+        return p, imgs, ms
+
+
+WIN_SHOT = {"width": 1280, "height": 720, "coordinate_width": 1920, "coordinate_height": 1080,
+            "cropped_to_window": True}
+FULL_SHOT = {"width": 1280, "height": 720, "coordinate_width": 1920, "coordinate_height": 1080,
+             "cropped_to_window": False}
+
+
+async def test_screenshot_window_fills_coord_fields():
+    d = ShotScripted({"focused_window": [{"focused_window": {"window_id": 9}}], "screenshot": [WIN_SHOT]})
+    im = await d.screenshot()
+    assert (im.width, im.height, im.coord_width, im.coord_height) == (1280, 720, 1920, 1080)
+    assert im.window_relative is True and im.origin is None
+    assert im.to_coords(640, 360) == (960, 540)
+    assert d.calls[-1][1]["window_id"] == 9 and d.calls[-1][1]["raise_window"] is False
+
+
+async def test_screenshot_full_and_monitor_origin():
+    d = ShotScripted({"screenshot": [FULL_SHOT]})
+    im = await d.screenshot(window_only=False)
+    assert im.window_relative is False and im.origin == (0, 0)
+    assert d.calls[-1][1]["full_screen"] is True
+    d = ShotScripted({"screenshot": [dict(FULL_SHOT, monitor_x=1920, monitor_y=0)]})
+    assert (await d.screenshot(window_only=False)).origin == (1920, 0)
+
+
+async def test_relative_click_sends_window_relative_background():
+    d = ShotScripted({"focused_window": [{"focused_window": {"window_id": 9}}], "screenshot": [WIN_SHOT],
+                      "click": [{"ok": True}]})
+    await d.screenshot()
+    r = await d.click((100, 50), relative=True, button="right", count=2)
+    assert r.ok
+    assert d.calls[-1] == ("click", {"button": "right", "click_count": 2, "x": 100, "y": 50,
+                                     "window_id": 9, "relative": True, "delivery": "background"})
+
+
+async def test_background_refusal_falls_back_and_is_remembered():
+    d = ShotScripted({"focused_window": [{"focused_window": {"window_id": 9}}], "screenshot": [WIN_SHOT],
+                      "click": [{"ok": False, "message": "Not sent: background delivery is not available here"},
+                                {"ok": True}]})
+    await d.screenshot()
+    r = await d.click((1, 2), relative=True)
+    assert r.ok
+    clicks = [a for n, a in d.calls if n == "click"]
+    assert clicks[0]["delivery"] == "background" and "delivery" not in clicks[1]
+    await d.click((3, 4), relative=True)  # remembered: no more background attempts
+    clicks = [a for n, a in d.calls if n == "click"]
+    assert len(clicks) == 3 and "delivery" not in clicks[2]
+
+
+async def test_relative_click_without_screenshot_window_refused():
+    d = ShotScripted({"click": [{"ok": True}]})
+    r = await d.click((1, 2), relative=True)
+    assert not r.ok and not d.calls
+
+
+async def test_drag_screen_coords_and_relative_refusal():
+    d = ShotScripted({"drag": [{"ok": True}], "screenshot": [WIN_SHOT], "focused_window": [{"focused_window": {"window_id": 9}}]})
+    r = await d.drag((10, 20), (30, 40))
+    assert r.ok and d.calls[-1] == ("drag", {"start_x": 10, "start_y": 20, "end_x": 30, "end_y": 40})
+    await d.screenshot()  # window crop: origin unknown
+    r = await d.drag((10, 20), (30, 40), relative=True)
+    assert not r.ok and "full-screen screenshot" in r.detail
+    assert [n for n, _ in d.calls].count("drag") == 1
+
+
+async def test_relative_drag_uses_known_origin():
+    d = ShotScripted({"drag": [{"ok": True}], "screenshot": [dict(FULL_SHOT, monitor_x=100, monitor_y=50)]})
+    await d.screenshot(window_only=False)
+    r = await d.drag((10, 20), (30, 40), relative=True)
+    assert r.ok and d.calls[-1][1] == {"start_x": 110, "start_y": 70, "end_x": 130, "end_y": 90}
+
+
+async def test_scroll_at_point():
+    d = ShotScripted({"scroll": [{"ok": True}]})
+    await d.scroll(None, 2, at=(5, 6))
+    assert d.calls[-1] == ("scroll", {"direction": "down", "pages": 2, "x": 5, "y": 6})
+
+
+async def test_atspi_refuses_pixel_input():
+    a = AtspiDesktop()
+    for r in (await a.click((1, 2)), await a.click((1, 2), relative=True), await a.drag((1, 2), (3, 4))):
+        assert not r.ok and r.detail == "pixel input needs the computer-use-linux backend"

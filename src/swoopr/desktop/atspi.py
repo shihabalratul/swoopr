@@ -254,6 +254,9 @@ def parse_combo(combo: str) -> list[int]:
     return out
 
 
+PIXEL_MSG = "pixel input needs the computer-use-linux backend"
+
+
 class AtspiDesktop:
     """Read-mostly fallback. One worker thread owns all AT-SPI calls."""
 
@@ -326,6 +329,11 @@ class AtspiDesktop:
     async def windows(self) -> list[dict]:
         return await self._run(list_toplevels)
 
+    async def drag(
+        self, start: tuple[int, int], end: tuple[int, int], *, relative: bool = False, observe: bool = False,
+    ) -> ActionResult:
+        return ActionResult(False, PIXEL_MSG, route="atspi")
+
     async def screenshot(self, *, window_only: bool = True, max_width: int = 1280) -> Image:
         raise NotImplementedError("AtspiDesktop cannot take screenshots; use CulDesktop")
 
@@ -357,14 +365,13 @@ class AtspiDesktop:
 
     async def click(
         self, target: str | tuple[int, int], *, button: Literal["left", "right", "middle"] = "left",
-        count: int = 1, observe: bool = False,
+        count: int = 1, observe: bool = False, relative: bool = False,
     ) -> ActionResult:
+        if isinstance(target, tuple):
+            return ActionResult(False, PIXEL_MSG, route="atspi")
+
         def do():
             A = _atspi()
-            if isinstance(target, tuple):
-                b = {"left": "b1", "middle": "b2", "right": "b3"}[button]
-                ok = A.generate_mouse_event(int(target[0]), int(target[1]), f"{b}c" if count == 1 else f"{b}d")
-                return bool(ok), "" if ok else "synthetic pointer events unsupported here (Wayland)", "atspi-mouse"
             acc = self._refs.get(target)
             if acc is None:
                 return False, f"unknown element id {target!r}; take a new snapshot", None

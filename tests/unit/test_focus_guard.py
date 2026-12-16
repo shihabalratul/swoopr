@@ -55,3 +55,24 @@ async def test_element_targeted_allowed_unfocused_only_on_focus_free_backend():
     assert not r.ok and free.calls == []
     # untargeted typing needs focus too
     assert not (await FocusGuard(_FreeD("Firefox"), "Scratch").type("hi")).ok
+
+
+class _PixD(_FreeD):
+    async def click(self, target, **k):
+        self.calls.append(("click", target))
+        return ActionResult(ok=True)
+
+    async def drag(self, start, end, **k):
+        self.calls.append(("drag", start, end))
+        return ActionResult(ok=True)
+
+
+async def test_drag_and_pixel_click_always_need_real_focus():
+    d = _PixD("Firefox")
+    g = FocusGuard(d, "Scratch")
+    assert not (await g.drag((1, 2), (3, 4))).ok
+    assert not (await g.click((1, 2), relative=True)).ok
+    assert (await g.click("e1")).ok  # element id: allowed unfocused on a focus-free backend
+    assert ("drag", (1, 2), (3, 4)) not in d.calls and ("click", (1, 2)) not in d.calls
+    ok = FocusGuard(_PixD("Scratch win"), "Scratch")
+    assert (await ok.drag((1, 2), (3, 4))).ok and (await ok.click((1, 2))).ok

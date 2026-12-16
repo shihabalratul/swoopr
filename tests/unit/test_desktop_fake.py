@@ -54,3 +54,16 @@ def test_get_desktop_kinds():
     assert isinstance(get_desktop("fake"), FakeDesktop)
     with pytest.raises(ValueError):
         get_desktop("nope")
+
+
+async def test_fake_pixel_actions_and_screenshot_coords():
+    from swoopr.types import Image
+
+    d = FakeDesktop()
+    await d.click((5, 6), relative=True)
+    await d.drag((1, 2), (3, 4), relative=True)
+    assert d.actions[0] == ("click", (5, 6), {"button": "left", "count": 1, "relative": True})
+    assert d.actions[1] == ("drag", ((1, 2), (3, 4)), {"relative": True})
+    d.screenshot_image = Image(b"x", 100, 50, coord_width=200, coord_height=100, window_relative=True)
+    im = await d.screenshot()
+    assert im.to_coords(10, 10) == (20, 20) and im.window_relative

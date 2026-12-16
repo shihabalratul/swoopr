@@ -17,7 +17,7 @@ from typing import Any
 
 from swoopr.types import ActionResult
 
-_INPUT = frozenset({"click", "type", "key", "set_value", "scroll"})
+_INPUT = frozenset({"click", "type", "key", "set_value", "scroll", "drag"})
 
 
 class FocusGuardError(RuntimeError):
@@ -38,8 +38,11 @@ def _element_target(name: str, a: tuple, k: dict) -> str | None:
     if name == "type":
         return k.get("into")
     if name in ("click", "set_value"):
-        return k.get("target") or (a[0] if a else None)
+        t = k.get("target") or (a[0] if a else None)
+        return t if isinstance(t, str) else None  # pixel targets: never element-addressed
     if name == "scroll":
+        if k.get("at") is not None:
+            return None
         return k.get("target") or (a[0] if a else None)
     return None
 
