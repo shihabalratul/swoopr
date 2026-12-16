@@ -1,0 +1,384 @@
+# ruff: noqa: E501
+"""CulDesktop: the default Desktop backend, driving computer-use-linux over one long-lived MCP stdio session."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import json
+import logging
+import os
+import shutil
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from swoopr.desktop.base import Scope
+from swoopr.desktop.convert import build_snapshot
+from swoopr.types import ActionResult, Element, Image, Snapshot
+
+log = logging.getLogger("swoopr.desktop.cul")
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+PASS_ENV = ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR",
+            "XAUTHORITY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "HOME", "PATH", "LANG")
+CHILD_ENV = {
+    "COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP": "1",
+    "COMPUTER_USE_LINUX_INDICATOR": "0",
+    "COMPUTER_USE_LINUX_AGENT_NAME": "Swoopr",
+}
+
+
+def find_cul_bin() -> str | None:
+    """SWOOPR_CUL_BIN, else the dev build in spike/, else the Swoopr data dir, else PATH."""
+    cands: list[Path] = []
+    env = os.environ.get("SWOOPR_CUL_BIN")
+    if env:
+        cands.append(Path(env).expanduser())
+    cands.append(REPO_ROOT / "spike/target/release/computer-use-linux")
+    try:
+        from platformdirs import user_data_dir
+
+        cands.append(Path(user_data_dir("swoopr")) / "bin" / "computer-use-linux")
+    except Exception:  # pragma: no cover - platformdirs is a hard dep, but stay defensive
+        cands.append(Path.home() / ".local/share/swoopr/bin/computer-use-linux")
+    for c in cands:
+        if c.is_file() and os.access(c, os.X_OK):
+            return str(c)
+    return shutil.which("computer-use-linux")
+
+
+class CulError(RuntimeError):
+    pass
+
+
+@dataclass
+class _State:
+    """What we remember about the latest CUL snapshot (for resolving stable ids to element_index)."""
+
+    cul_id: str | None = None
+    index_by_id: dict[str, int] = field(default_factory=dict)
+    window_id: int | None = None
+    scope: Scope = "focused_window"
+    max_nodes: int = 400
+    snapshot: Snapshot | None = None
+
+
+class CulDesktop:
+    def __init__(self, bin_path: str | None = None, *, interactive_only: bool = True) -> None:
+        self.bin_path = bin_path or find_cul_bin()
+        self.interactive_only = interactive_only
+        self._session: Any = None
+        self._runner: asyncio.Task | None = None
+        self._ready = asyncio.Event()
+        self._stop = asyncio.Event()
+        self._start_error: BaseException | None = None
+        self._st = _State()
+        self._lock = asyncio.Lock()  # CUL keeps a single cached snapshot: serialise calls
+        self._seq = 0
+        self.last_call_ms: float = 0.0
+        self.ready_blockers: list[str] = []
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self) -> None:
+        if self._session is not None:
+            return
+        if not self.bin_path:
+            raise CulError("computer-use-linux binary not found; set SWOOPR_CUL_BIN")
+        self._ready.clear()
+        self._stop.clear()
+        self._start_error = None
+        self._runner = asyncio.create_task(self._run(), name="swoopr-cul")
+        await self._ready.wait()
+        if self._start_error is not None:
+            raise CulError(f"failed to start computer-use-linux: {self._start_error!r}")
+
+    async def _run(self) -> None:
+        # The mcp client uses anyio task groups, which must be entered and exited by the same task.
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
+        env.update(CHILD_ENV)
+        params = StdioServerParameters(command=self.bin_path, args=["mcp"], env=env)
+        try:
+            async with stdio_client(params) as (r, w), ClientSession(r, w) as session:
+                await session.initialize()
+                self._session = session
+                self._ready.set()
+                await self._stop.wait()
+        except BaseException as e:  # noqa: BLE001
+            self._start_error = e
+            log.warning("CUL session ended: %r", e)
+        finally:
+            self._session = None
+            self._ready.set()
+
+    async def close(self) -> None:
+        self._stop.set()
+        if self._runner:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self._runner, 5)
+            self._runner = None
+        self._session = None
+
+    # ------------------------------------------------------------------ raw tool call
+    async def _call(self, name: str, args: dict | None = None) -> tuple[dict, list[Any], float]:
+        """Call a CUL tool. Returns (json_payload, image_blocks, ms). Raises CulError on transport errors."""
+        if self._session is None:
+            await self.start()
+        args = {k: v for k, v in (args or {}).items() if v is not None}
+        t0 = time.perf_counter()
+        try:
+            res = await self._session.call_tool(name, args)
+        except Exception as e:
+            raise CulError(f"{name}: {e}") from e
+        ms = (time.perf_counter() - t0) * 1000
+        self.last_call_ms = ms
+        payload: dict = {}
+        images = []
+        for c in res.content:
+            if c.type == "text":
+                try:
+                    obj = json.loads(c.text)
+                    if isinstance(obj, dict):
+                        payload.update(obj)
+                    else:
+                        payload.setdefault("result", obj)
+                except ValueError:
+                    payload.setdefault("message", c.text)
+            elif c.type == "image":
+                images.append(c)
+        if res.is_error:
+            payload.setdefault("error", payload.get("message") or "tool error")
+        return payload, images, ms
+
+    # ------------------------------------------------------------------ targets
+    async def _focused_window(self) -> dict | None:
+        try:
+            p, _, _ = await self._call("focused_window")
+        except CulError:
+            return None
+        fw = p.get("focused_window")
+        return fw if isinstance(fw, dict) else None
+
+    async def _scope_args(self, scope: Scope) -> dict:
+        if scope == "desktop":
+            return {}
+        fw = await self._focused_window()
+        if fw:
+            if scope == "focused_window" and fw.get("window_id") is not None:
+                return {"window_id": fw["window_id"]}
+            if fw.get("pid"):
+                return {"pid": fw["pid"]}
+        # Window introspection unavailable (e.g. GNOME without the helper extension): use AT-SPI.
+        try:
+            from swoopr.desktop import atspi
+
+            name = await asyncio.to_thread(atspi.active_app_name)
+            if name:
+                return {"app_name_or_bundle_identifier": name}
+        except Exception as e:  # noqa: BLE001
+            log.debug("atspi active app lookup failed: %r", e)
+        return {}
+
+    # ------------------------------------------------------------------ snapshot
+    def _ingest(self, payload: dict, *, ms: float, max_nodes: int, window_id: int | None) -> Snapshot:
+        nodes = payload.get("accessibility_tree") or []
+        wc = payload.get("window_context") or {}
+        window = wc.get("title") if isinstance(wc, dict) else None
+        app = None
+        if isinstance(wc, dict):
+            app = wc.get("app_id") or wc.get("wm_class") or wc.get("app_name")
+        app = app or payload.get("app_name_or_bundle_identifier")
+        if app is None:
+            root = next((n for n in nodes if n.get("role") == "application"), None)
+            app = root.get("name") if root else None
+        sid = payload.get("snapshot_id") or f"cul-{self._seq}"
+        self._seq += 1
+        snap = build_snapshot(
+            nodes, snapshot_id=str(sid), app=app, window=window, captured_ms=ms,
+            prune=not self.interactive_only, max_nodes=max_nodes,
+            truncated=bool(payload.get("accessibility_tree_truncated") or payload.get("accessibility_tree_partial")),
+        )
+        st = self._st
+        st.cul_id = payload.get("snapshot_id")
+        st.index_by_id = {e.id: e.backend_ref for e in snap.elements if e.backend_ref is not None}
+        st.window_id = window_id
+        st.max_nodes = max_nodes
+        st.snapshot = snap
+        return snap
+
+    async def snapshot(self, scope: Scope = "focused_window", *, max_nodes: int = 400) -> Snapshot:
+        async with self._lock:
+            return await self._snapshot_locked(scope, max_nodes)
+
+    async def _snapshot_locked(self, scope: Scope, max_nodes: int) -> Snapshot:
+        t0 = time.perf_counter()
+        target = await self._scope_args(scope)
+        args = {
+            **target,
+            "include_screenshot": False,
+            "tree_detail": "compact",
+            "interactive_only": self.interactive_only,
+            "max_nodes": max(max_nodes, 50),
+            "max_tree_bytes": 32000,
+        }
+        payload, _, _ = await self._call("get_app_state", args)
+        ms = (time.perf_counter() - t0) * 1000
+        if payload.get("accessibility_error") and not payload.get("accessibility_tree"):
+            self.ready_blockers = list((payload.get("readiness") or {}).get("blockers") or [])
+            raise CulError(payload.get("message") or payload["accessibility_error"])
+        self._st.scope = scope
+        return self._ingest(payload, ms=ms, max_nodes=max_nodes, window_id=target.get("window_id"))
+
+    async def find(self, query: str, *, role: str | None = None, limit: int = 10) -> list[Element]:
+        """Search the latest cached snapshot locally (no desktop read); fall back to CUL's get_tree_page."""
+        snap = self._st.snapshot
+        if snap is None:
+            snap = await self.snapshot()
+        q = query.lower()
+        hits = [
+            e for e in snap.elements
+            if (role is None or e.role == role)
+            and (q in (e.name or "").lower() or q in (e.text or "").lower() or q == e.id)
+        ]
+        if not hits and self._st.cul_id:
+            payload, _, _ = await self._call(
+                "get_tree_page",
+                {"snapshot_id": self._st.cul_id, "query": query, "role": role, "tree_detail": "compact"},
+            )
+            from swoopr.desktop.convert import nodes_to_elements
+
+            els, _ = nodes_to_elements(payload.get("nodes") or [], max_nodes=limit)
+            return els[:limit]
+        hits.sort(key=lambda e: ((e.name or "").lower() != q, len(e.name or "")))
+        return hits[:limit]
+
+    # ------------------------------------------------------------------ actions
+    def _element_args(self, target: str) -> dict:
+        idx = self._st.index_by_id.get(target)
+        if idx is None:
+            raise CulError(f"unknown element id {target!r}; take a new snapshot")
+        return {"element_index": idx, "snapshot_id": self._st.cul_id}
+
+    def _obs_args(self, observe: bool) -> dict:
+        if not observe:
+            return {}
+        return {"include_tree": True, "tree_detail": "compact", "max_tree_bytes": 32000}
+
+    async def _act(
+        self, tool: str, args: dict, *, element: str | None, observe: bool, route_key: str = "route",
+    ) -> ActionResult:
+        async with self._lock:
+            t0 = time.perf_counter()
+            for attempt in (0, 1):
+                full = dict(args)
+                if element is not None:
+                    try:
+                        full.update(self._element_args(element))
+                    except CulError as e:
+                        return ActionResult(False, str(e), latency_ms=(time.perf_counter() - t0) * 1000)
+                full.update(self._obs_args(observe))
+                try:
+                    payload, _, _ = await self._call(tool, full)
+                except CulError as e:
+                    return ActionResult(False, str(e), latency_ms=(time.perf_counter() - t0) * 1000)
+                err = payload.get("error")
+                if err and attempt == 0 and element is not None and "not the cached snapshot" in str(err):
+                    # Stale snapshot: re-read the same scope, re-resolve the element by stable id, retry once.
+                    try:
+                        await self._snapshot_locked(self._st.scope, self._st.max_nodes)
+                    except CulError:
+                        break
+                    continue
+                break
+            ms = (time.perf_counter() - t0) * 1000
+            ok = not err and payload.get("ok", True) is not False
+            detail = str(err or payload.get("message") or payload.get("note") or "")[:500]
+            route = payload.get(route_key)
+            if isinstance(route, dict):
+                route = route.get("name") or route.get("route")
+            snap = None
+            if observe and payload.get("accessibility_tree") is not None:
+                snap = self._ingest(payload, ms=ms, max_nodes=self._st.max_nodes, window_id=self._st.window_id)
+            return ActionResult(ok, detail, route=str(route) if route else None, snapshot=snap, latency_ms=ms)
+
+    async def click(
+        self, target: str | tuple[int, int], *, button: Literal["left", "right", "middle"] = "left",
+        count: int = 1, observe: bool = False,
+    ) -> ActionResult:
+        args: dict[str, Any] = {"button": button, "click_count": count}
+        if self._st.window_id is not None and not isinstance(target, str):
+            args["window_id"] = self._st.window_id
+        if isinstance(target, str):
+            return await self._act("click", args, element=target, observe=observe)
+        args["x"], args["y"] = int(target[0]), int(target[1])
+        return await self._act("click", args, element=None, observe=observe)
+
+    async def type(self, text: str, *, into: str | None = None, observe: bool = False) -> ActionResult:
+        return await self._act("type_text", {"text": text}, element=into, observe=observe)
+
+    async def set_value(self, target: str, value: str, *, observe: bool = False) -> ActionResult:
+        r = await self._act("set_value", {"value": value}, element=target, observe=observe)
+        return r
+
+    async def key(self, combo: str, *, observe: bool = False) -> ActionResult:
+        return await self._act("press_key", {"key": combo}, element=None, observe=observe)
+
+    async def scroll(self, target: str | None, dy: int, *, observe: bool = False) -> ActionResult:
+        """Scroll by ``dy`` pages (positive = down)."""
+        args = {"direction": "down" if dy >= 0 else "up", "pages": max(1, abs(dy))}
+        return await self._act("scroll", args, element=target, observe=observe)
+
+    # ------------------------------------------------------------------ apps & windows
+    async def windows(self) -> list[dict]:
+        try:
+            p, _, _ = await self._call("list_windows")
+        except CulError:
+            p = {}
+        wins = p.get("windows") or []
+        if wins:
+            return wins
+        from swoopr.desktop import atspi
+
+        return await asyncio.to_thread(atspi.list_toplevels)
+
+    async def launch(self, app: str, *, wait_window: float = 10.0) -> ActionResult:
+        from swoopr.desktop import launch as launcher
+
+        return await launcher.launch_and_wait(app, self.windows, wait_window)
+
+    async def open(self, uri: str) -> ActionResult:
+        from swoopr.desktop import launch as launcher
+
+        return await asyncio.to_thread(launcher.open_uri, uri)
+
+    async def screenshot(self, *, window_only: bool = True, max_width: int = 1280) -> Image:
+        args: dict[str, Any] = {"max_width": max_width, "format": "jpeg", "quality": 80}
+        if window_only:
+            fw = await self._focused_window()
+            if fw and fw.get("window_id") is not None:
+                args["window_id"] = fw["window_id"]
+        else:
+            args["full_screen"] = True
+        payload, images, _ = await self._call("screenshot", args)
+        if not images:
+            raise CulError(payload.get("error") or payload.get("message") or "no screenshot returned")
+        im = images[0]
+        summary = payload.get("screenshot") if isinstance(payload.get("screenshot"), dict) else payload
+        return Image(
+            data=base64.b64decode(im.data),
+            width=int(summary.get("width", 0)),
+            height=int(summary.get("height", 0)),
+            mime=getattr(im, "mime_type", None) or "image/jpeg",
+        )
+
+    async def doctor(self) -> dict:
+        payload, _, ms = await self._call("doctor")
+        payload["_latency_ms"] = ms
+        readiness = payload.get("readiness") or {}
+        self.ready_blockers = list(readiness.get("blockers") or [])
+        return payload

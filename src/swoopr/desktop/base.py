@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """The Desktop contract: eyes + hands. Backends: cul.py (default), atspi.py (fallback), fake.py (tests)."""
 
 from __future__ import annotations

@@ -1,0 +1,56 @@
+# ruff: noqa: E501
+import pytest
+
+from swoopr.desktop import get_desktop
+from swoopr.desktop.base import Desktop
+from swoopr.desktop.fake import FakeDesktop, make_snapshot
+from swoopr.types import Snapshot
+
+
+def test_make_snapshot_stable_and_distinct():
+    a = make_snapshot([("button", "OK"), ("button", "OK"), ("entry", "Name", "bob")])
+    b = make_snapshot([("button", "OK"), ("button", "OK"), ("entry", "Name", "bob")])
+    assert [e.id for e in a.elements] == [e.id for e in b.elements]
+    assert len({e.id for e in a.elements}) == 3
+    assert a.elements[2].text == "bob"
+
+
+async def test_fake_is_a_desktop_and_records():
+    before = make_snapshot([("entry", "Search")])
+    after = make_snapshot([("entry", "Search", "hi")])
+    d = FakeDesktop([before, after])
+    assert isinstance(d, Desktop)
+    await d.start()
+    assert (await d.snapshot()).elements[0].text is None
+    eid = before.elements[0].id
+    r = await d.type("hi", into=eid, observe=True)
+    assert r.ok and r.snapshot is after
+    assert (await d.snapshot()) is after  # advanced; last snapshot repeats
+    assert d.actions[1:2] == [("type", "hi", {"into": eid})]
+    await d.close()
+    assert d.started and d.closed
+
+
+async def test_fake_find_failures_and_cap():
+    snap = make_snapshot([("button", "Send"), ("button", "Cancel"), ("link", "Send feedback")])
+    d = FakeDesktop(snap, fail={"click"})
+    assert [e.name for e in await d.find("send")] == ["Send", "Send feedback"]
+    assert [e.name for e in await d.find("send", role="link")] == ["Send feedback"]
+    r = await d.click(snap.elements[0].id)
+    assert not r.ok and d.names() == ["find", "find", "click"]
+    capped = await d.snapshot(max_nodes=1)
+    assert capped.truncated and len(capped.elements) == 1
+
+
+async def test_fake_callable_script():
+    d = FakeDesktop(lambda: Snapshot(id="x", app="a", window="w"))
+    assert (await d.snapshot()).id == "x"
+    assert (await d.click((1, 2))).ok
+    assert (await d.windows())[0]["focused"]
+    assert (await d.doctor())["backend"] == "fake"
+
+
+def test_get_desktop_kinds():
+    assert isinstance(get_desktop("fake"), FakeDesktop)
+    with pytest.raises(ValueError):
+        get_desktop("nope")
