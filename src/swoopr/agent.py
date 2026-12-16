@@ -446,7 +446,6 @@ class Agent:
         # 3. streamed plan
         res.route = "plan"
         rounds = 0
-        last_reason: str | None = None
         while True:
             t = time.perf_counter()
             snap = await self._snapshot()
@@ -460,14 +459,16 @@ class Agent:
             outcome = await self._plan_round(goal, snap, history, failure, res)
             kind = outcome[0]
             if kind == "look" or (
-                kind == "mismatch" and self.vision and outcome[1].reason == last_reason
+                kind == "mismatch" and self.vision
+                and not outcome[1].reason.startswith("step already done")
             ):
+                # One failed step is enough: look at the screen and use pointer + keyboard
+                # like a person, instead of re-planning blind (slow in unfamiliar apps).
                 if kind == "mismatch":
                     failure = outcome[1]
                 await self._emit("route", route="vision", reason=kind)
                 await self._vision_loop(goal, snap, history, failure, res, force=True)
                 return
-            last_reason = outcome[1].reason if kind == "mismatch" else None
             if kind == "done":
                 res.ok, res.say = True, outcome[1]
                 self._record(goal, app, history, replay_from, res)
@@ -753,6 +754,14 @@ class Agent:
                     await asyncio.wait({task}, timeout=0.3)
                     return ("done", item.say)
                 step: Step = item
+                if _repeats(step, history):
+                    # Cheap planners re-emit a finished step each round (typing the same text
+                    # again). Never repeat it: tell the planner to finish instead.
+                    return ("mismatch", Mismatch(
+                        step_id=step.id,
+                        reason=f"step already done ({step.do} {step.target or ''} "
+                               f"{(step.text or step.keys or '')[:40]!r}); if the goal is "
+                               "complete answer {\"done\":true}, else plan the NEXT step"))
                 if step.do == "look":
                     return ("exhausted",) if vision else ("look",)
                 await self._emit("plan_step", step=step)
@@ -780,6 +789,18 @@ class Agent:
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+_NO_REPEAT = {"type", "set_value", "open", "launch"}
+
+
+def _repeats(step: Step, history: list[StepResult]) -> bool:
+    """A typing/opening step identical to one that already succeeded in this run."""
+    if step.do not in _NO_REPEAT:
+        return False
+    key = (step.do, step.target, step.text, step.uri, step.app)
+    return any(r.ok and (r.step.do, r.step.target, r.step.text, r.step.uri, r.step.app) == key
+               for r in history)
 
 
 def from_env(

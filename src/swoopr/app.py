@@ -251,7 +251,8 @@ async def run_app(lang: str | None = None) -> int:
             print(f"  [{time.strftime('%H:%M:%S')}] {ev}", flush=True)
 
     agent = from_env(d, on_event=log_event)
-    voice = VoiceInput(create_engine(lang or os.environ.get("SWOOPR_LANG", "en")))
+    prefer = os.environ.get("SWOOPR_STT_PREFER", "auto")  # cloud = more accurate, ~0.5 s
+    voice = VoiceInput(create_engine(lang or os.environ.get("SWOOPR_LANG", "en"), prefer))
     app = SwooprApp(agent, voice, agent.overlay)
     await asyncio.gather(agent.warm(), voice.load())
     try:

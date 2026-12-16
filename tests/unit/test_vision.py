@@ -225,15 +225,15 @@ async def test_planner_look_switches_tree_mode_to_vision(tmp_path):
     assert res.ok and res.say == "seen" and d.shots == 1
 
 
-async def test_repeated_mismatch_in_tree_mode_switches_to_vision(tmp_path):
+async def test_a_failed_step_in_tree_mode_switches_to_vision(tmp_path):
     srv = FakeServer()
     bad = [line(id=1, do="click", target="e1", expect={"exists": "button ~ \"Nope\""})]
-    srv.stream_scripts = [bad, bad, [line(done=True, say="ok")]]
+    srv.stream_scripts = [bad, [line(done=True, say="ok")]]
     els = [el(f"e{i}", "button", f"B{i}") for i in range(1, 5)]
     d = FakeDesk(els)
     res = await make_agent(tmp_path, srv, d, expect_wait_ms=50).run("click it")
-    assert res.ok and d.shots == 1
-    assert isinstance(srv.requests[2]["messages"][1]["content"], list)
+    assert res.ok and d.shots == 1  # one failed step -> straight to screenshot + pointer
+    assert isinstance(srv.requests[1]["messages"][1]["content"], list)
 
 
 async def test_vision_disabled_keeps_tree_mode(tmp_path):

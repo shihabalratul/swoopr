@@ -259,3 +259,22 @@ async def test_unverified_runs_are_not_recorded(tmp_path):
     cache = ReplayCache(tmp_path / "replay.json")
     res = await make_agent(tmp_path, srv, d, replay=cache).run("press go")
     assert res.ok and not res.recorded and len(cache) == 0
+
+
+async def test_planner_repeating_a_finished_type_step_is_not_typed_twice(tmp_path):
+    import json
+
+    from test_brain_support import FakeDesk, FakeServer, el
+
+    from swoopr.agent import Agent
+    from swoopr.brain.replay import ReplayCache
+
+    srv = FakeServer()
+    t = json.dumps({"id": 1, "do": "type", "target": "e1", "text": "super"}) + "\n"
+    srv.stream_scripts = [[t], [t], [json.dumps({"done": True, "say": "ok"}) + "\n"]]
+    llm = srv.llm(tmp_path)
+    d = FakeDesk([el("e1", "entry", "Search"), el("e2", "button", "Go"), el("e3", "button", "X"),
+                  el("e4", "button", "Y")])
+    res = await Agent(d, llm, llm, replay=ReplayCache(tmp_path / "r.json"),
+                      vision=False).run("search super")
+    assert res.ok and [c for c in d.calls if c[0] == "type"] == [d.calls[0]]
