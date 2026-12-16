@@ -100,12 +100,18 @@ def text_of(res) -> str:
     return "\n".join(c.text for c in res.content if hasattr(c, "text"))
 
 
-async def test_lists_eight_tools(server):
+async def test_lists_tools(server):
     async with Client(server) as c:
         names = {t.name for t in (await c.list_tools()).tools}
     assert names == {
-        "observe", "act", "find", "screenshot", "windows", "do_task", "replay", "doctor",
+        "observe", "act", "find", "screenshot", "windows", "do_task", "replay", "doctor", "mark",
     }
+
+
+async def test_mark_tool_without_overlay_says_so(server):
+    async with Client(server) as c:  # SWOOPR_OVERLAY=0 in unit tests
+        t = text_of(await c.call_tool("mark", {"kind": "circle", "x": 10, "y": 10}))
+    assert t.startswith("mark not shown")
 
 
 async def test_instructions_warn_untrusted(server):

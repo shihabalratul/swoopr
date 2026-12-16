@@ -142,6 +142,7 @@ Action = Literal[
     "drag",  # pixel drag (vision mode): x,y -> x2,y2
     "look",  # take a screenshot and re-plan from it (vision mode)
     "wait_for", "ask", "say",
+    "mark",  # draw on screen to point something out to the user (target or x,y)
 ]
 DIRECT_ACTIONS = frozenset({"launch", "open", "shortcut"})
 
@@ -170,6 +171,7 @@ class Step(BaseModel):
     y: int | None = None
     x2: int | None = None
     y2: int | None = None
+    shape: Literal["circle", "box", "arrow", "underline", "label"] | None = None  # for "mark"
     pre: Cond | None = None
     expect: Cond | None = None
     risk: Literal["low", "medium", "high"] = "low"

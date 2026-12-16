@@ -85,6 +85,7 @@ class CulDesktop:
         self.target_window: str | None = None  # default window target for snapshot()
         # Last screenshot's geometry: which window it cropped, where its origin is (if known).
         self._shot: dict[str, Any] = {"window_id": None, "origin": None, "relative": False}
+        self.overlay: Any = None  # set by the Agent: hide on-screen marks during captures
         self._bg_unsupported = False  # server refused delivery="background" on this desktop
 
     # ------------------------------------------------------------------ lifecycle
@@ -577,13 +578,30 @@ class CulDesktop:
             self._cap = ScreencastCapture()
         return self._cap
 
+    @staticmethod
+    async def _grab_without_marks(cap, ov, max_width: int, max_s: float = 0.4) -> Image:
+        """Swoopr's own marks must never reach the planner: hide them, then wait (locally,
+        ~20-50 ms frames) until the stream shows a frame that differs from the one with marks.
+        The compositor needs ~0.1 s after the overlay redraw."""
+        before = await cap.grab(max_width=max_width)
+        async with ov.hidden():
+            t0 = time.perf_counter()
+            img = await cap.grab(max_width=max_width, fresh_s=0.05)
+            while not img.differs(before, tol=0.3) and time.perf_counter() - t0 < max_s:
+                img = await cap.grab(max_width=max_width, fresh_s=0.05)
+        return img
+
     async def screenshot(self, *, window_only: bool = True, max_width: int = 1280) -> Image:
         cap = self._capture()
         if cap is not None:
             from swoopr.desktop.capture import CaptureError
 
             try:
-                img = await cap.grab(max_width=max_width)
+                ov = getattr(self, "overlay", None)
+                if ov is not None and ov.marks_visible():
+                    img = await self._grab_without_marks(cap, ov, max_width)
+                else:
+                    img = await cap.grab(max_width=max_width)
                 self._shot = {"window_id": None, "origin": (0, 0), "relative": False,
                               "screen": (img.coord_width, img.coord_height)}
                 return img

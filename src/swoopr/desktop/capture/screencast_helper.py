@@ -135,14 +135,21 @@ class Stream:
                 with self.lock:
                     self.last, self.last_t = s, time.monotonic()
 
-    def grab(self, max_width: int, quality: int, wait_s: float = 3.0) -> dict:
+    def grab(self, max_width: int, quality: int, wait_s: float = 3.0,
+             fresh_s: float = 0.0) -> dict:
+        """``fresh_s`` > 0: prefer a frame that arrived AFTER this request (e.g. right after the
+        overlay hid its marks), waiting at most that long; a static screen sends no new frame,
+        so the newest one is used after that."""
         t0 = time.monotonic()
         while True:
             with self.lock:
                 s, t = self.last, self.last_t
-            if s is not None or time.monotonic() - t0 > wait_s:
+            now = time.monotonic()
+            if s is not None and (t >= t0 or now - t0 >= fresh_s):
                 break
-            time.sleep(0.02)
+            if now - t0 > wait_s:
+                break
+            time.sleep(0.005 if fresh_s else 0.02)
         if s is None:
             return {"ok": False, "error": "no frame from the screen-cast stream yet"}
         st = s.get_caps().get_structure(0)
@@ -204,7 +211,8 @@ def main() -> None:
             break
         if req.get("cmd") == "grab":
             try:
-                out(stream.grab(int(req.get("max_width", 1280)), int(req.get("quality", 80))))
+                out(stream.grab(int(req.get("max_width", 1280)), int(req.get("quality", 80)),
+                                fresh_s=float(req.get("fresh_s", 0))))
             except Exception as e:  # noqa: BLE001
                 out({"ok": False, "error": f"{type(e).__name__}: {e}"})
     stream.pipe.set_state(Gst.State.NULL)

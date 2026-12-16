@@ -12,3 +12,9 @@ def _no_live_uinput(monkeypatch):
     """Unit tests never create real uinput devices."""
     monkeypatch.setenv("SWOOPR_KEYBOARD", "cul")
     monkeypatch.setenv("SWOOPR_POINTER", "cul")
+
+
+@pytest.fixture(autouse=True)
+def _no_live_overlay(monkeypatch):
+    """Unit tests never put the on-screen layer up on the real desktop."""
+    monkeypatch.setenv("SWOOPR_OVERLAY", "0")

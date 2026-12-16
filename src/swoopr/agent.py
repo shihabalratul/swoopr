@@ -136,6 +136,7 @@ class Agent:
         vision_settle_ms: int = 250,
         replay_tol: float = 3.0,
         replay_poll_ms: float = 60,
+        overlay: Any = None,
     ):
         self.desktop = desktop
         self.window = window  # explicit target (constructor); never overwritten
@@ -165,6 +166,10 @@ class Agent:
             snapshot_fn=self._snapshot,
         )
         self.replay = replay if replay is not None else ReplayCache()
+        self.overlay = overlay  # swoopr.ui.overlay.Overlay (Horizon lip + marks) or None
+        self.executor.overlay = overlay
+        if overlay is not None and hasattr(desktop, "overlay"):
+            desktop.overlay = overlay  # captures hide Swoopr's own marks
         self.on_event = on_event
         self.max_replans = max_replans
         self.max_rounds = max_rounds
@@ -234,10 +239,20 @@ class Agent:
                 return {}
 
         t = time.perf_counter()
-        d, *nets = await asyncio.gather(
-            desk(), *(llm.warm() for llm in llms if hasattr(llm, "warm"))
+        async def ovl() -> bool:
+            if self.overlay is None:
+                return False
+            try:
+                return bool(await self.overlay.start())
+            except Exception:  # noqa: BLE001
+                return False
+
+        d, ov, *nets = await asyncio.gather(
+            desk(), ovl(), *(llm.warm() for llm in llms if hasattr(llm, "warm"))
         )
         out: dict[str, Any] = {**d, "models": all(nets) if nets else False}
+        if self.overlay is not None:
+            out["overlay"] = ov
         out["ms"] = round((time.perf_counter() - t) * 1000)
         await self._emit("warm", **out)
         return out
@@ -248,6 +263,7 @@ class Agent:
         marks = [(lg, len(lg.records)) for lg in self._ledgers()]
         res = RunResult(ok=False)
         tm = res.timings_ms
+        await self._lip("work")
         try:
             await self._resolve_target(goal)
             if self.target_window:
@@ -286,8 +302,14 @@ class Agent:
             "completion_tokens": ct,
             "cost_usd": round(cost, 6),
         }
+        await self._lip("idle")
         await self._emit("finished", ok=res.ok, say=res.say, error=res.error, route=res.route)
         return res
+
+    async def _lip(self, state: str) -> None:
+        if self.overlay is not None:
+            with contextlib.suppress(Exception):  # the lip is decoration: never fail a run
+                await self.overlay.lip(state)
 
     async def _run(self, goal: str, res: RunResult, t_start: float) -> None:
         ex, tm = self.executor, res.timings_ms
@@ -717,7 +739,14 @@ def from_env(
     executor = LLM(ecfg) if ecfg.model and ecfg != pcfg else planner
     vcfg = ModelConfig.from_env("vision")  # needs a model that accepts image input
     vision = LLM(vcfg) if vcfg.model and vcfg != pcfg else planner
+    overlay = None
+    if os.environ.get("SWOOPR_OVERLAY", "1") != "0" and (
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    ):
+        from swoopr.ui.overlay import Overlay
+
+        overlay = Overlay()  # started lazily (warm start or first lip/mark)
     return Agent(
         desktop, planner, executor, confirm=confirm, on_event=on_event, window=window,
-        vision_llm=vision,
+        vision_llm=vision, overlay=overlay,
     )

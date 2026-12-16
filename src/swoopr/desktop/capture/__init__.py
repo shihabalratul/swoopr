@@ -112,13 +112,17 @@ class ScreencastCapture:
                 self.idle_close_s, lambda: loop.create_task(self.close())
             )
 
-    async def grab(self, *, max_width: int = 1280, quality: int = 80) -> Image:
+    async def grab(self, *, max_width: int = 1280, quality: int = 80,
+                   fresh_s: float = 0.0) -> Image:
         if self.disabled_reason:
             raise CaptureError(self.disabled_reason)
         async with self._lock:
             if self._proc is None or self._proc.returncode is not None:
                 await self._start()
-            r = await self._ask({"cmd": "grab", "max_width": max_width, "quality": quality})
+            req = {"cmd": "grab", "max_width": max_width, "quality": quality}
+            if fresh_s:
+                req["fresh_s"] = fresh_s
+            r = await self._ask(req)
             self._arm_idle()
         if not r.get("ok"):
             raise CaptureError(r.get("error") or "grab failed")

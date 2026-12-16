@@ -142,6 +142,7 @@ class Executor:
         self.remap: dict[str, str] = {}  # healed ids: old id -> id actually used
         # Vision mode: last screenshot shown to the planner; x/y steps are in its pixels.
         self.frame: Image | None = None
+        self.overlay = None  # swoopr.ui.overlay.Overlay: on-screen marks (optional)
         self.pixel_mode = False  # vision round: skip tree resolve/verify for untargeted steps
 
     # ------------------------------------------------------------------ helpers
@@ -305,8 +306,58 @@ class Executor:
             return self._fail(step, f"action failed: {res.detail}", "", t)
         return StepResult(step=step, ok=True, detail=res.detail, timings_ms=t)
 
+    async def _run_mark(self, step: Step, snap: Snapshot | None) -> StepResult:
+        """Point something out on screen (Horizon marks). Harmless: no policy, no verify.
+        Without an overlay it is a no-op that still succeeds (the voice reply carries on)."""
+        t: dict[str, float] = {}
+        ov = self.overlay
+        if ov is None or not getattr(ov, "available", False):
+            return StepResult(step=step, ok=True, detail="no overlay", timings_ms=t)
+        shape = step.shape
+        if step.x is not None and step.y is not None:
+            f = self.frame
+            if f is None:
+                return self._fail(step, "mark at x/y but no screenshot was shown", "", t)
+            x, y = f.to_coords(step.x, step.y)
+            if f.window_relative and f.origin:
+                x, y = x + f.origin[0], y + f.origin[1]
+            kw: dict = {"w": 40.0}
+            if step.x2 is not None and step.y2 is not None:
+                x2, y2 = f.to_coords(step.x2, step.y2)
+                shape = shape or "arrow"
+                kw = {"x2": x2, "y2": y2}
+            shape = shape or "circle"
+        else:
+            if snap is None and step.target:
+                snap = await (self.snapshot_fn() if self.snapshot_fn else self.desktop.snapshot())
+            el = snap.get(step.target) if snap and step.target else None
+            if el is None or el.bounds is None:
+                return self._fail(step, f"{REASON_MISSING}: {step.target}", "", t)
+            b = el.bounds
+            shape = shape or "box"
+            if shape == "circle":
+                x, y = b.center
+                kw = {"w": max(b.w, b.h) / 2 + 10}
+            elif shape == "underline":
+                x, y, kw = b.x, b.y + b.h + 3, {"w": float(b.w)}
+            else:
+                shape = "box" if shape not in ("box", "label") else shape
+                x, y, kw = b.x - 4, b.y - 4, {"w": b.w + 8.0, "h": b.h + 8.0}
+        ox, oy = getattr(ov, "origin", (0, 0))
+        if "x2" in kw:
+            kw["x2"], kw["y2"] = kw["x2"] - ox, kw["y2"] - oy
+        t0 = time.perf_counter()
+        r = await ov.mark(shape, x - ox, y - oy, text=step.text, **kw)
+        t["act"] = (time.perf_counter() - t0) * 1000
+        if not r.get("ok"):
+            return StepResult(step=step, ok=True, detail=f"mark not shown: {r.get('error')}",
+                              timings_ms=t)
+        return StepResult(step=step, ok=True, detail="marked", timings_ms=t)
+
     # ------------------------------------------------------------------ main entry
     async def run_step(self, step: Step, snap: Snapshot | None = None) -> StepResult:
+        if step.do == "mark":
+            return await self._run_mark(step, snap)
         if self._is_pixel(step):
             return await self._run_pixel(step)
         t: dict[str, float] = {}

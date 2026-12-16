@@ -67,6 +67,7 @@ VISION_PROMPT = """VISION MODE: the tree above is empty or too sparse, so you ar
 ({w} x {h} pixels, origin top-left). Target by pixel instead of element id:
   {{"id":N,"do":"click","x":..,"y":..}} (also double_click / right_click)
   {{"id":N,"do":"drag","x":..,"y":..,"x2":..,"y2":..}}
+  {{"id":N,"do":"mark","x":..,"y":..,"shape":"circle","text":"2-4 words"}} shows the user a spot
 Keyboard works as usual: key / shortcut / type (type with no target goes to the focused widget).
 Coordinates are pixels of THIS screenshot. Plan ALL steps you can already see (at most {n}).
 If those steps finish the GOAL, end with {{"done":true,"say":"..."}} right after them: do NOT stop

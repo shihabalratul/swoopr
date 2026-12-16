@@ -34,6 +34,7 @@ ACTIONS:
   click / double_click / right_click (target)   type (text, optional target)   key (keys, e.g. "Return", "ctrl+l")
   scroll (target?, text = signed lines, positive = down)   set_value (target, text)
   look (re-capture the screen as a screenshot)   wait_for (expect only)   ask (text = question for the user)   say (text = message)
+  mark (target, shape = box|circle|underline, text = 2-4 word label): show the user something ON SCREEN ("where is", "show me")
 launch, open and shortcut are direct actions: prefer them when they achieve the step.
 COND (all given fields must hold, checked locally after the step): {"window":"<regex on title>",
 "focus":"eXXXX","exists":"role ~ \\"name\\"" or an element id,"absent":"...",
