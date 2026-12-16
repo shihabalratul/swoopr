@@ -81,3 +81,66 @@ def test_agent_uses_target_for_every_snapshot():
         assert a.target_window == "gedit"  # explicit target wins
 
     asyncio.run(go())
+
+
+def test_gnome_refuses_focus_so_agent_uses_the_overview(monkeypatch):
+    """GNOME Wayland ignores activate(): Super -> wait for GNOME Shell's stage -> type -> Enter."""
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "GNOME")
+
+    class Desk:
+        def __init__(self):
+            self.focus, self.keys = "Claude", []
+
+        async def activate(self, w):
+            return type("R", (), {"ok": True, "detail": "ignored by GNOME"})()
+
+        async def windows(self):
+            return [{"title": t, "focused": t == self.focus}
+                    for t in ("Claude", "Main stage", "GitHub — Zen Browser")]
+
+        async def key(self, k):
+            self.keys.append(k)
+            if k == "super":
+                self.focus = "Main stage"
+            if k == "Return" and self.focus == "Main stage":
+                self.focus = "GitHub — Zen Browser"
+
+        async def type(self, text):
+            assert self.focus == "Main stage"  # never types into an app
+            self.keys.append(f"type:{text}")
+
+    async def go():
+        a = Agent.__new__(Agent)
+        a.desktop, a.window, a.target_window = Desk(), "Zen", None
+        await a._resolve_target("open github")
+        assert a.desktop.focus.endswith("Zen Browser")
+        assert a.desktop.keys == ["super", "type:Zen", "Return"]
+
+    asyncio.run(go())
+
+
+def test_overview_not_opening_types_nothing(monkeypatch):
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "GNOME")
+
+    class Desk:
+        typed = []
+
+        async def activate(self, w):
+            return type("R", (), {"ok": True, "detail": ""})()
+
+        async def windows(self):
+            return [{"title": "Claude", "focused": True}]
+
+        async def key(self, k):
+            pass
+
+        async def type(self, text):
+            Desk.typed.append(text)
+
+    async def go():
+        a = Agent.__new__(Agent)
+        a.desktop, a.window, a.target_window = Desk(), "Zen", None
+        await a._resolve_target("x")
+        assert Desk.typed == []
+
+    asyncio.run(go())

@@ -183,9 +183,10 @@ class Agent:
         self.max_actions = max_actions
 
     async def _emit(self, type_: str, **data: Any) -> None:
-        if self.on_event is None:
+        on_event = getattr(self, "on_event", None)
+        if on_event is None:
             return
-        r = self.on_event({"type": type_, **data})
+        r = on_event({"type": type_, **data})
         if inspect.isawaitable(r):
             await r
 
@@ -227,6 +228,53 @@ class Agent:
                 await self._emit("activate", window=self.target_window, ok=r.ok, detail=r.detail)
             except Exception:  # noqa: BLE001
                 pass
+            if not await self._target_focused():
+                ok = await self._focus_via_overview(self.target_window)
+                await self._emit("activate", window=self.target_window, ok=ok, detail="overview")
+
+    async def _focused(self) -> dict | None:
+        try:
+            ws = await self.desktop.windows()
+        except Exception:  # noqa: BLE001
+            return None
+        return next((w for w in ws if w.get("focused")), None)
+
+    async def _focused_title(self) -> str | None:
+        w = await self._focused()
+        return None if w is None else str(w.get("title") or "")
+
+    async def _target_focused(self) -> bool:
+        from swoopr.desktop.guard import _matches
+
+        w = await self._focused()
+        return w is not None and _matches(w.get("title"), w.get("app"), self.target_window)
+
+    async def _focus_via_overview(self, name: str) -> bool:
+        """GNOME Wayland refuses focus requests from other programs ("X is ready" instead).
+        Do what a person does: Super, type the app name, Enter. Typing only starts once the
+        overview really has focus (GNOME Shell's "Main stage"), so no keys reach an app."""
+        if os.environ.get("XDG_CURRENT_DESKTOP", "").lower().find("gnome") < 0:
+            return False
+        try:
+            await self.desktop.key("super")
+            for _ in range(10):
+                await asyncio.sleep(0.1)
+                if (await self._focused_title() or "") == "Main stage":
+                    break
+            else:
+                return False  # overview did not open: type nothing
+            await self.desktop.type(name.split(" - ")[0][:40])
+            await asyncio.sleep(0.45)
+            await self.desktop.key("Return")
+            for _ in range(20):
+                await asyncio.sleep(0.1)
+                if await self._target_focused():
+                    return True
+            if (await self._focused_title() or "") == "Main stage":
+                await self.desktop.key("Escape")
+        except Exception:  # noqa: BLE001
+            return False
+        return False
 
     async def warm(self) -> dict[str, Any]:
         """Warm start: open the desktop's capture/input devices and the model connections in
