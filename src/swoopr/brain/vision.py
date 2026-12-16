@@ -75,4 +75,5 @@ when you need to see the screen change first (a menu or dialog will open); a fre
 follows (taken after the screen stops changing, so never plan "wait_for"). If you are blocked
 (CAPTCHA, "verify you are human", password, 2-step code, wrong account and no safe way on), output
 only {{"do":"ask","text":"<what the user must do>"}}. Prefer keyboard shortcuts the app has.
-Use "risk":"high" for anything irreversible. If the GOAL is already visibly complete, output only {{"done":true,"say":"..."}}."""
+Use "risk":"high" for anything irreversible. If the GOAL is already visibly complete, output
+only {{"done":true,"say":"..."}}."""
