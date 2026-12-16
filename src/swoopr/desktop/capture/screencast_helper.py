@@ -168,7 +168,8 @@ class Stream:
         tpix = tpb.get_pixels()
         trow = tpb.get_rowstride()
         thumb = b"".join(tpix[r * trow:r * trow + 64 * 3] for r in range(36))
-        return {"ok": True, "thumb_b64": base64.b64encode(thumb).decode(), "width": tw, "height": th, "src_width": w, "src_height": h,
+        return {"ok": True, "thumb_b64": base64.b64encode(thumb).decode(),
+                "width": tw, "height": th, "src_width": w, "src_height": h,
                 "age_ms": round((time.monotonic() - t) * 1000),
                 "jpeg_b64": base64.b64encode(jpeg).decode()}
 
