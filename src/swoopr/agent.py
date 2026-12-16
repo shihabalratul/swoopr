@@ -130,7 +130,7 @@ class Agent:
         notes: AppNotes | None = None,
         vision: bool = True,
         max_vision_rounds: int = 12,
-        vision_steps: int = 3,
+        vision_steps: int = 8,
         vision_settle_ms: int = 250,
     ):
         self.desktop = desktop
@@ -417,10 +417,17 @@ class Agent:
                 if n > 1:  # the tree may have changed; refresh text context (best effort)
                     with contextlib.suppress(Exception):
                         snap = await self._snapshot()
+                acted_before = len(history)
                 outcome = await self._plan_round(
                     goal, snap, history, failure, res, image=img, vision=True
                 )
                 kind = outcome[0]
+                # Done planned blind together with its actions: a free local check (one
+                # ~50 ms frame, no model call) that the screen really changed.
+                if (kind == "done" and len(history) > acted_before
+                        and not await self._screen_changed(img, res)):
+                    await self._emit("vision_unchanged", round=n)
+                    kind = "exhausted"
                 if kind == "done":
                     res.ok, res.say = True, outcome[1]
                     return
@@ -443,6 +450,18 @@ class Agent:
         finally:
             ex.pixel_mode = False
             ex.frame = None
+
+    async def _screen_changed(self, before: Image, res: RunResult) -> bool:
+        if self.vision_settle_ms:
+            await asyncio.sleep(self.vision_settle_ms / 1000)
+        t = time.perf_counter()
+        try:
+            after = await self.desktop.screenshot(window_only=True)
+        except Exception:  # noqa: BLE001 - cannot check: trust the planner
+            return True
+        tm = res.timings_ms
+        tm["screenshot"] = tm.get("screenshot", 0.0) + (time.perf_counter() - t) * 1000
+        return after.data != before.data
 
     async def _plan_round(
         self,

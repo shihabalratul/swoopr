@@ -123,6 +123,10 @@ class CulDesktop:
             self._ready.set()
 
     async def close(self) -> None:
+        ptr = getattr(self, "_ptr", None)
+        if ptr is not None:
+            self._ptr = None
+            ptr.close()
         cap = getattr(self, "_cap", None)
         if cap is not None:
             await cap.close()
@@ -379,6 +383,36 @@ class CulDesktop:
     def _rel_window(self) -> int | None:
         return self._shot["window_id"] if self._shot["window_id"] is not None else self._st.window_id
 
+    async def _own_pointer(self):
+        """Swoopr's uinput pointer, sized from the silent capture (no CUL size-probe screenshot,
+        no gliding). None -> fall back to CUL's pointer."""
+        if os.environ.get("SWOOPR_POINTER", "auto").lower() == "cul":
+            return None
+        size = (getattr(self, "_shot", None) or {}).get("screen")
+        if not size or not size[0]:
+            return None
+        ptr = getattr(self, "_ptr", None)
+        if ptr is not None and (ptr.width, ptr.height) == tuple(size):
+            return ptr
+        from swoopr.desktop.uinput_pointer import PointerError, UinputPointer
+
+        if ptr is not None:
+            await asyncio.to_thread(ptr.close)
+        try:
+            self._ptr = await asyncio.to_thread(UinputPointer, int(size[0]), int(size[1]))
+        except PointerError:
+            self._ptr = None
+        return self._ptr
+
+    async def _ptr_do(self, fn, *a, **k) -> ActionResult:
+        t0 = time.perf_counter()
+        try:
+            await asyncio.to_thread(fn, *a, **k)
+        except OSError as e:
+            return ActionResult(False, f"uinput: {e}", route="swoopr-uinput")
+        return ActionResult(True, "", route="swoopr-uinput",
+                            latency_ms=(time.perf_counter() - t0) * 1000)
+
     async def click(
         self, target: str | tuple[int, int], *, button: Literal["left", "right", "middle"] = "left",
         count: int = 1, observe: bool = False, relative: bool = False,
@@ -387,6 +421,8 @@ class CulDesktop:
         if isinstance(target, str):
             return await self._act("click", args, element=target, observe=observe)
         args["x"], args["y"] = int(target[0]), int(target[1])
+        if not relative and (ptr := await self._own_pointer()) is not None:
+            return await self._ptr_do(ptr.click, args["x"], args["y"], button, count)
         if relative:
             wid = self._rel_window()
             if wid is None:
@@ -408,6 +444,8 @@ class CulDesktop:
             if o is None:
                 return ActionResult(False, "drag needs screen coordinates: take a full-screen screenshot")
             sx, sy, ex, ey = sx + o[0], sy + o[1], ex + o[0], ey + o[1]
+        if not relative and (ptr := await self._own_pointer()) is not None:
+            return await self._ptr_do(ptr.drag, (sx, sy), (ex, ey))
         args = {"start_x": sx, "start_y": sy, "end_x": ex, "end_y": ey}
         return await self._act("drag", args, element=None, observe=observe)
 
@@ -427,6 +465,10 @@ class CulDesktop:
     ) -> ActionResult:
         """Scroll by ``dy`` pages (positive = down); ``at`` scrolls at a pixel point instead."""
         args: dict[str, Any] = {"direction": "down" if dy >= 0 else "up", "pages": max(1, abs(dy))}
+        if at is not None and target is None and not relative and (
+            ptr := await self._own_pointer()
+        ) is not None:
+            return await self._ptr_do(ptr.scroll, int(at[0]), int(at[1]), dy * 5)
         if at is not None and target is None:
             args["x"], args["y"] = int(at[0]), int(at[1])
             if relative:
@@ -478,7 +520,8 @@ class CulDesktop:
 
             try:
                 img = await cap.grab(max_width=max_width)
-                self._shot = {"window_id": None, "origin": (0, 0), "relative": False}
+                self._shot = {"window_id": None, "origin": (0, 0), "relative": False,
+                              "screen": (img.coord_width, img.coord_height)}
                 return img
             except CaptureError:
                 if os.environ.get("SWOOPR_CAPTURE", "auto").lower() == "screencast":

@@ -68,7 +68,9 @@ VISION_PROMPT = """VISION MODE: the tree above is empty or too sparse, so you ar
   {{"id":N,"do":"click","x":..,"y":..}} (also double_click / right_click)
   {{"id":N,"do":"drag","x":..,"y":..,"x2":..,"y2":..}}
 Keyboard works as usual: key / shortcut / type (type with no target goes to the focused widget).
-Coordinates are pixels of THIS screenshot. Plan at most {n} steps then stop (no "done"): a fresh
-screenshot follows. Prefer keyboard shortcuts the app is likely to have. Use "risk":"high" for
-anything irreversible. Emit {{"do":"look"}} alone to just re-capture the screen. When the GOAL is
-visibly complete, output only {{"done":true,"say":"..."}}."""
+Coordinates are pixels of THIS screenshot. Plan ALL steps you can already see (at most {n}).
+If those steps finish the GOAL, end with {{"done":true,"say":"..."}} right after them: do NOT stop
+just to check (repeated clicks on the same spot are fine in one plan). Stop without "done" only
+when you need to see the screen change first (a menu or dialog will open); a fresh screenshot
+follows. Prefer keyboard shortcuts the app is likely to have. Use "risk":"high" for anything
+irreversible. If the GOAL is already visibly complete, output only {{"done":true,"say":"..."}}."""

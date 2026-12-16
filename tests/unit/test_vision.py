@@ -62,7 +62,7 @@ def test_build_messages_multimodal_and_notes():
     c = m[1]["content"]
     assert isinstance(c, list) and c[0]["type"] == "text" and c[1]["type"] == "image_url"
     assert c[1]["image_url"]["url"] == "data:image/png;base64,YWJj"
-    assert "640 x 360" in c[0]["text"] and "Plan at most 3 steps" in c[0]["text"]
+    assert "640 x 360" in c[0]["text"] and "(at most 3)" in c[0]["text"]
     t = c[0]["text"]
     assert t.index("APP NOTES (learned earlier, may be wrong):") > t.index("<screen untrusted>")
     assert "split = shift+r" in t
@@ -267,3 +267,41 @@ async def test_unreadable_tree_falls_back_to_vision(tmp_path):
     res = await make_agent(tmp_path, srv, d, on_event=events.append).run("press the thing")
     assert res.ok and ("click_xy", (10, 10), False, "left", 1) in d.calls
     assert any(e["type"] == "no_tree" for e in events)
+
+
+async def test_done_with_actions_is_accepted_only_if_screen_changed(tmp_path):
+    srv = FakeServer()
+    # round 1: click + done in one plan, but the screen did not change -> another round
+    srv.stream_scripts = [
+        [line(id=1, do="click", x=5, y=5), line(done=True, say="clicked")],
+        [line(done=True, say="clicked")],
+    ]
+    d = FakeDesk([], window="X", app="x")
+    d.shot = Image(b"same", 100, 100)
+    res = await make_agent(tmp_path, srv, d).run("click it")
+    assert res.ok and res.timings_ms["vision_rounds"] == 2
+
+    srv2 = FakeServer()
+    srv2.stream_scripts = [[line(id=1, do="click", x=5, y=5), line(done=True, say="ok")]]
+    d2 = FakeDesk([], window="X", app="x")
+    shots = iter([Image(b"before", 100, 100), Image(b"after", 100, 100)])
+
+    async def screenshot(**k):
+        d2.shots += 1
+        return next(shots)
+
+    d2.screenshot = screenshot
+    res2 = await make_agent(tmp_path, srv2, d2).run("click it")
+    assert res2.ok and res2.timings_ms["vision_rounds"] == 1 and srv2.requests and len(
+        srv2.requests) == 1
+
+
+async def test_straight_drag_with_missing_axis_is_completed():
+    from swoopr.brain.executor import Executor
+
+    d = FakeDesk([], window="X", app="x")
+    ex = Executor(d, None)
+    ex.frame = Image(b"", 100, 100)
+    ex.pixel_mode = True
+    r = await ex.run_step(Step(id=1, do="drag", x=10, y=50, x2=90))
+    assert r.ok and ("drag", (10, 50), (90, 50), False) in d.calls

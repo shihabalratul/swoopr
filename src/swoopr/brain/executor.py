@@ -257,6 +257,12 @@ class Executor:
 
     async def _run_pixel(self, step: Step) -> StepResult:
         t: dict[str, float] = {}
+        if step.do == "drag" and step.x is not None and step.y is not None:
+            # Models often omit the unchanged axis of a straight drag (sliders, timelines).
+            if step.y2 is None and step.x2 is not None:
+                step = step.model_copy(update={"y2": step.y})
+            elif step.x2 is None and step.y2 is not None:
+                step = step.model_copy(update={"x2": step.x})
         f = self.frame
         if f is None:
             return self._fail(step, "pixel step but no screenshot was shown (no frame)", "", t)

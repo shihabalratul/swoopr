@@ -54,12 +54,16 @@ RULES
 
 def format_history(history: list[StepResult], limit: int = 12) -> str:
     out = []
-    for r in history[-limit:]:
+    for n, r in enumerate(history[-limit:], start=max(1, len(history) - limit + 1)):
         s = r.step
-        bits = [f"{s.id}", "ok" if r.ok else "FAILED", s.do]
+        bits = [f"#{n}", "ok" if r.ok else "FAILED", s.do]
         for v in (s.target, s.app, s.uri, s.keys):
             if v:
                 bits.append(v)
+        if s.x is not None and s.y is not None:
+            bits.append(f"at ({s.x},{s.y})")
+            if s.x2 is not None and s.y2 is not None:
+                bits.append(f"to ({s.x2},{s.y2})")
         if s.text:
             bits.append(json.dumps(s.text[:40]))
         if not r.ok and r.detail:
@@ -80,7 +84,11 @@ def build_messages(
 ) -> list[dict]:
     parts = [f"GOAL: {goal}"]
     if history:
-        parts.append("DONE SO FAR:\n" + format_history(history))
+        parts.append("DONE SO FAR (already executed, never repeat them):\n"
+                     + format_history(history))
+        if image is not None:
+            parts.append("The screenshot shows the screen AFTER all of the above. Check it against"
+                         " the GOAL and plan only what is still missing.")
         if not failure:
             parts.append(
                 'If DONE SO FAR already achieves the GOAL, output ONLY {"done":true,"say":"..."}.'
