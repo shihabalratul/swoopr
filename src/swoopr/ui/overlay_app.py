@@ -35,6 +35,26 @@ sys.modules["swoopr_scene"] = S  # dataclasses resolve the module by name
 _spec.loader.exec_module(S)
 
 
+FONTS = Path(__file__).with_name("fonts")
+
+
+def load_bundled_fonts() -> int:
+    """Make Swoopr's own fonts (Space Grotesk, JetBrains Mono; OFL) visible to cairo for this
+    process only, through fontconfig: nothing is installed on the system."""
+    import ctypes
+    import ctypes.util
+
+    lib = ctypes.util.find_library("fontconfig")
+    if not lib:
+        return 0
+    fc = ctypes.CDLL(lib)
+    fc.FcConfigAppFontAddFile.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    n = 0
+    for f in sorted(FONTS.glob("*.ttf")):
+        n += bool(fc.FcConfigAppFontAddFile(None, str(f).encode()))
+    return n
+
+
 def rgba(cr, rgb, a=1.0):
     cr.set_source_rgba(rgb[0], rgb[1], rgb[2], a)
 
@@ -284,6 +304,7 @@ class Overlay:
 
 
 def main() -> None:
+    load_bundled_fonts()
     Overlay()
     Gtk.main()
 
