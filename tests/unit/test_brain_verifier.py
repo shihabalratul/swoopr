@@ -90,3 +90,26 @@ async def test_check_expect_none_is_free():
     desk = FakeDesk([])
     mm, _ = await Verifier().check_expect(Step(id=1, do="click"), desk)
     assert mm is None and desk.snap_n == 0
+
+
+def test_bare_role_word_and_value_on_acted_element():
+    s = Snapshot(id="s", app="a", window="W", elements=[
+        Element(id="e1", role="entry", text="hello swoopr"),
+        Element(id="e2", role="entry", text=""),
+        Element(id="e3", role="label", name="clicked"),
+    ])
+    assert evaluate(Cond(exists="label"), s) == []
+    assert evaluate(Cond(exists="slider"), s)
+    assert evaluate(Cond(value={"e2": "hello"}), s)  # wrong field, no acted info -> fails
+    assert evaluate(Cond(value={"e2": "hello"}), s, acted="e1") == []
+    assert evaluate(Cond(value={"e2": "bye"}), s, acted="e1")
+
+
+def test_value_text_newly_appeared_in_changed_element():
+    before = Snapshot(id="b", app="a", window="W", elements=[
+        Element(id="e1", role="label", name="idle"), Element(id="e2", role="entry", text="")])
+    after = Snapshot(id="c", app="a", window="W", elements=[
+        Element(id="e1", role="label", name="clicked"), Element(id="e2", role="entry", text="")])
+    assert evaluate(Cond(value={"e1": "clicked"}), after) == []  # label content = name
+    assert evaluate(Cond(value={"e2": "clicked"}), after, before) == []  # appeared in e1
+    assert evaluate(Cond(value={"e2": "clicked"}), after, after)  # nothing changed -> fails

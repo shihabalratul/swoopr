@@ -183,3 +183,15 @@ def test_rank_candidates_fuzzy():
     top = rank_candidates(snap, "button", "Save")
     assert top[0][1].id in {"a", "c"} and top[0][0] > top[-1][0]
     assert [e.id for _, e in top][-1] == "b"
+
+
+async def test_untargeted_type_uses_focused_or_single_field():
+    d = FakeDesk([el("b", "button", "Go"), el("f", "entry", "Name", text="")])
+    r = await Executor(d, None, expect_wait_ms=50).run_step(Step(id=1, do="type", text="hi"))
+    assert r.ok and d.calls[-1][0] == "type" and "f" in d.calls[-1]
+
+
+async def test_untargeted_type_refuses_when_ambiguous():
+    d = desk()  # two entries, none focused
+    r = await Executor(d, None, expect_wait_ms=50).run_step(Step(id=1, do="type", text="hi"))
+    assert not r.ok and not any(c[0] == "type" for c in d.calls)

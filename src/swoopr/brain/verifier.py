@@ -26,13 +26,16 @@ def find_matching(pattern: str, snap: Snapshot) -> list[Element]:
         e = snap.get(pattern)
         return [e] if e else []
     m = _PAT_RE.match(pattern)
-    if not m:  # bare text: substring of name/text
+    if not m:  # bare text: substring of name/text; a bare role word ("label") matches by role
         needle = pattern.strip('"').lower()
-        return [
+        hits = [
             e
             for e in snap.elements
             if needle in (e.name or "").lower() or needle in (e.text or "").lower()
         ]
+        if not hits and re.fullmatch(r"[a-z][\w-]*", needle):
+            hits = [e for e in snap.elements if e.role.lower() == needle]
+        return hits
     role = m.group(1) or m.group(3)
     needle = (m.group(2) if m.group(1) else m.group(4)).lower()
     return [
@@ -51,8 +54,34 @@ def _fingerprint(snap: Snapshot) -> tuple:
     )
 
 
-def evaluate(cond: Cond, snap: Snapshot, before: Snapshot | None = None) -> list[str]:
-    """Return the list of violated fields (empty list = condition holds)."""
+def _appeared_elsewhere(
+    want: str, snap: Snapshot, before: Snapshot | None, acted: str | None
+) -> bool:
+    """Expected text is in the acted-on element, or newly appeared in an element that changed."""
+    w = want.lower()
+    alt = snap.get(acted) if acted else None
+    if alt is not None and w in (alt.text or alt.name or "").lower():
+        return True
+    if before is None:
+        return False
+    for e in snap.elements:
+        now = f"{e.name or ''} {e.text or ''}".lower()
+        if w not in now:
+            continue
+        old = before.get(e.id)
+        if old is None or w not in f"{old.name or ''} {old.text or ''}".lower():
+            return True
+    return False
+
+
+def evaluate(
+    cond: Cond, snap: Snapshot, before: Snapshot | None = None, acted: str | None = None
+) -> list[str]:
+    """Return the list of violated fields (empty list = condition holds).
+
+    ``acted``: id of the element the step acted on. A ``value`` expectation naming another element
+    still holds if the acted-on element contains the text (planners often mix up similar fields).
+    """
     bad: list[str] = []
     if cond.window is not None:
         try:
@@ -70,10 +99,12 @@ def evaluate(cond: Cond, snap: Snapshot, before: Snapshot | None = None) -> list
     if cond.value:
         for eid, want in cond.value.items():
             e = snap.get(eid)
-            have = (e.text or "") if e else None
+            have = (e.text or e.name or "") if e else None
             if have is None:
                 bad.append(f"value {eid}: element missing")
             elif want.lower() not in have.lower():
+                if _appeared_elsewhere(want, snap, before, acted):
+                    continue
                 bad.append(f'value {eid} contains "{want}" (got "{have[:40]}")')
     if cond.changed is not None and before is not None:
         changed = _fingerprint(snap) != _fingerprint(before)
@@ -119,7 +150,7 @@ class Verifier:
         bad: list[str] = []
         while True:
             if snap is not None:
-                bad = evaluate(step.expect, snap, before)
+                bad = evaluate(step.expect, snap, before, acted=step.target)
                 if not bad:
                     return None, snap
             if time.perf_counter() >= deadline:

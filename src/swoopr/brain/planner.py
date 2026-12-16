@@ -19,6 +19,7 @@ accessibility tree. Plan the next steps toward the user's GOAL.
 OUTPUT: NDJSON only. Each step is ONE compact JSON object on ONE line (never pretty-printed,
 never multi-line), no prose, no explanations, no code fences. Start with the first step at once.
 Emit at most 8 steps, then, if the goal is complete after them, a last line {"done":true,"say":"<short answer>"}.
+If your steps complete the goal, you MUST end with that "done" line (or the steps run again).
 If the goal is not complete after 8 steps, stop without "done": you will be called again.
 Example (2 lines): {"id":1,"do":"shortcut","keys":"ctrl+shift+n","expect":{"exists":"entry"}}
 {"id":2,"do":"type","text":"Reports","risk":"medium"}
@@ -73,6 +74,10 @@ def build_messages(
     parts = [f"GOAL: {goal}"]
     if history:
         parts.append("DONE SO FAR:\n" + format_history(history))
+        if not failure:
+            parts.append(
+                'If DONE SO FAR already achieves the GOAL, output ONLY {"done":true,"say":"..."}.'
+            )
     if failure:
         parts.append(
             f"LAST STEP {failure.step_id} MISMATCH: {failure.reason}\n"

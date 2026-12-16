@@ -102,6 +102,16 @@ async def _maybe(v):
     return await v if inspect.isawaitable(v) else v
 
 
+def _implicit_type_target(snap: Snapshot) -> str | None:
+    """Target for an untargeted `type`: the focused field, else the only editable field."""
+    if snap.focused:
+        el = snap.get(snap.focused)
+        if el is not None and el.role == "entry":
+            return el.id
+    fields = [e for e in snap.elements if e.role == "entry" and "disabled" not in e.states]
+    return fields[0].id if len(fields) == 1 else None
+
+
 class Executor:
     def __init__(
         self,
@@ -266,6 +276,13 @@ class Executor:
             if resolved.target != step.target and step.target:
                 self.remap[step.target] = resolved.target
             step = self._apply_remap(resolved, snap)
+        if step.do == "type" and not step.target and snap is not None:
+            fallback = _implicit_type_target(snap)
+            if fallback is None:
+                return self._fail(step, "type: no focused field and no single editable field",
+                                  snap.to_prompt(1500), t)
+            step = step.model_copy(update={"target": fallback})
+            how = "implicit"
         t["resolve"] = (time.perf_counter() - t1) * 1000
 
         # ---- safety

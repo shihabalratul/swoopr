@@ -106,6 +106,17 @@ def _visible_toplevels() -> list[tuple[Any, Any, set[str]]]:
     return out
 
 
+def _window_active(acc) -> bool:
+    """True if the toplevel window containing ``acc`` has the ACTIVE state (gets real input)."""
+    cur = acc
+    for _ in range(64):
+        parent = _safe(cur.get_parent)
+        if parent is None or (_safe(parent.get_role_name) or "") == "application":
+            break
+        cur = parent
+    return "active" in _states(cur)
+
+
 def find_window(query: str | None = None):
     """(app, window) for the target window, or (None, None).
 
@@ -246,6 +257,10 @@ def parse_combo(combo: str) -> list[int]:
 class AtspiDesktop:
     """Read-mostly fallback. One worker thread owns all AT-SPI calls."""
 
+    # type(into=)/set_value/click(id) act on that exact accessible object (EditableText/Action);
+    # the pointer fallback refuses when the element's window is not active. See desktop/guard.py.
+    ELEMENT_ACTIONS_FOCUS_FREE = True
+
     def __init__(self) -> None:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="swoopr-atspi")
         self._refs: dict[str, Any] = {}
@@ -362,6 +377,8 @@ class AtspiDesktop:
             b = _bounds(acc)
             if b is None:
                 return False, "element has no action and no bounds", None
+            if not _window_active(acc):
+                return False, "pointer click refused: the element's window is not focused", None
             cx, cy = b.center
             ok = A.generate_mouse_event(cx, cy, f"{ {'left': 'b1', 'middle': 'b2', 'right': 'b3'}[button] }c")
             return bool(ok), "" if ok else "no action; pointer synthesis unsupported", "atspi-mouse"
