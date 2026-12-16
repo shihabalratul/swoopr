@@ -34,7 +34,8 @@ class Element:
     role: str  # "button", "entry", "list-item", ...
     name: str | None = None
     text: str | None = None  # current value / text content (truncated)
-    states: frozenset[str] = frozenset()  # {"focused","selected","checked","disabled","expanded",...}
+    # e.g. {"focused", "selected", "checked", "disabled", "expanded"}
+    states: frozenset[str] = frozenset()
     actions: tuple[str, ...] = ()
     bounds: Rect | None = None
     depth: int = 0
@@ -45,6 +46,9 @@ def stable_id(path: list[tuple[str, str | None]], salt: str = "") -> str:
     """Short id from the role/name path from the window root. Same path → same id."""
     h = hashlib.blake2s(repr((salt, path)).encode(), digest_size=4).hexdigest()
     return "e" + h[:6]
+
+
+_SHOWN_STATES = frozenset({"selected", "checked", "disabled", "expanded", "focused", "on"})
 
 
 @dataclass
@@ -75,7 +79,7 @@ class Snapshot:
                 s += f' "{e.name[:60]}"'
             if e.text and e.text != e.name:
                 s += f' ="{e.text[:40]}"'
-            flags = sorted(e.states & {"selected", "checked", "disabled", "expanded", "focused", "on"})
+            flags = sorted(e.states & _SHOWN_STATES)
             if flags:
                 s += " [" + "] [".join(flags) + "]"
             lines.append(s)

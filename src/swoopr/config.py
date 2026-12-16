@@ -51,7 +51,10 @@ class ModelConfig:
 
     @classmethod
     def from_env(cls, role: str) -> ModelConfig:
-        """role: 'planner' or 'executor'. SWOOPR_<ROLE>_BASE_URL/MODEL/API_KEY override shared ones."""
+        """role: 'planner' or 'executor'.
+
+        SWOOPR_<ROLE>_BASE_URL/MODEL/API_KEY override the shared SWOOPR_* ones.
+        """
         r = role.upper()
         base = os.environ.get(f"SWOOPR_{r}_BASE_URL") or os.environ.get(
             "SWOOPR_BASE_URL", "https://openrouter.ai/api/v1"
