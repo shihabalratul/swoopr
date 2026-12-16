@@ -135,6 +135,7 @@ class Agent:
         vision_settle_poll_ms: float = 200,
         vision_settle_ms: int = 250,
         replay_tol: float = 3.0,
+        replay_poll_ms: float = 60,
     ):
         self.desktop = desktop
         self.window = window  # explicit target (constructor); never overwritten
@@ -151,6 +152,7 @@ class Agent:
         self.max_vision_rounds = max_vision_rounds
         self.vision_settle_ms = vision_settle_ms
         self.replay_tol = replay_tol
+        self.replay_poll_ms = replay_poll_ms  # replay settles faster: the steps are known
         self._last_frame: Image | None = None
         self.notes = notes if notes is not None else AppNotes()
         self.executor = Executor(
@@ -213,6 +215,32 @@ class Agent:
                 await self._emit("activate", window=self.target_window, ok=r.ok, detail=r.detail)
             except Exception:  # noqa: BLE001
                 pass
+
+    async def warm(self) -> dict[str, Any]:
+        """Warm start: open the desktop's capture/input devices and the model connections in
+        parallel so the first command does not pay for them. Never raises."""
+        llms: list[LLM] = []
+        for llm in (self.planner_llm, self.executor_llm, self.vision_llm):
+            if all(llm is not x for x in llms):
+                llms.append(llm)
+
+        async def desk() -> dict[str, bool]:
+            fn = getattr(self.desktop, "warm", None)
+            if fn is None:
+                return {}
+            try:
+                return await fn()
+            except Exception:  # noqa: BLE001
+                return {}
+
+        t = time.perf_counter()
+        d, *nets = await asyncio.gather(
+            desk(), *(llm.warm() for llm in llms if hasattr(llm, "warm"))
+        )
+        out: dict[str, Any] = {**d, "models": all(nets) if nets else False}
+        out["ms"] = round((time.perf_counter() - t) * 1000)
+        await self._emit("warm", **out)
+        return out
 
     # ------------------------------------------------------------------ run
     async def run(self, goal: str) -> RunResult:
@@ -438,7 +466,7 @@ class Agent:
         try:
             for i, rs in enumerate(rec.steps):
                 if i:
-                    img = await self._settled_frame(res)
+                    img = await self._settled_frame(res, poll_ms=self.replay_poll_ms)
                 ex.frame = img
                 r = await ex.run_step(rs.step)
                 res.steps.append(r)
@@ -449,7 +477,7 @@ class Agent:
                         return True
                     self.replay.demote(goal, app, vision=True)
                     return False
-            img = await self._settled_frame(res)
+            img = await self._settled_frame(res, poll_ms=self.replay_poll_ms)
         finally:
             ex.pixel_mode = False
             ex.frame = None
@@ -535,15 +563,18 @@ class Agent:
             ex.pixel_mode = False
             ex.frame = None
 
-    async def _settled_frame(self, res: RunResult, max_s: float = 3.0) -> Image:
+    async def _settled_frame(
+        self, res: RunResult, max_s: float = 3.0, poll_ms: float | None = None
+    ) -> Image:
         """A frame taken once the screen stops changing (page loads, animations), checked
         locally with ~50 ms frames instead of spending model calls on "wait"."""
-        if not self.vision_settle_poll_ms:
+        poll = self.vision_settle_poll_ms if poll_ms is None else poll_ms
+        if not self.vision_settle_poll_ms or not poll:
             return await self.desktop.screenshot(window_only=True)
         t0 = time.perf_counter()
         prev = await self.desktop.screenshot(window_only=True)
         while time.perf_counter() - t0 < max_s:
-            await asyncio.sleep(self.vision_settle_poll_ms / 1000)
+            await asyncio.sleep(poll / 1000)
             cur = await self.desktop.screenshot(window_only=True)
             if not cur.differs(prev):
                 return cur

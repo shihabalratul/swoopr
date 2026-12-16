@@ -453,6 +453,24 @@ class CulDesktop:
         args = {"start_x": sx, "start_y": sy, "end_x": ex, "end_y": ey}
         return await self._act("drag", args, element=None, observe=observe)
 
+    async def warm(self) -> dict[str, bool]:
+        """Pre-open what the first action would otherwise wait for: the silent screen-cast
+        stream (only if the user already approved it: never pops the share dialog here), the
+        uinput pointer (sized from that stream) and the uinput keyboard. Best effort."""
+        out: dict[str, bool] = {}
+        cap = self._capture()
+        if cap is not None and cap.approved and not cap.disabled_reason:
+            try:
+                img = await cap.grab(max_width=320, quality=40)
+                self._shot = {"window_id": None, "origin": (0, 0), "relative": False,
+                              "screen": (img.coord_width, img.coord_height)}
+                out["capture"] = True
+            except Exception:  # noqa: BLE001
+                out["capture"] = False
+        out["pointer"] = (await self._own_pointer()) is not None
+        out["keyboard"] = (await self._own_keyboard()) is not None
+        return out
+
     async def _own_keyboard(self):
         """Swoopr's uinput keyboard (works without compositor extensions); None -> CUL."""
         if os.environ.get("SWOOPR_KEYBOARD", "auto").lower() == "cul":

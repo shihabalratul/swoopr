@@ -149,10 +149,13 @@ async def _listen(lang: str | None, yes: bool) -> int:
               file=sys.stderr)
         return 1
     d = await _open_desktop()
+    # One agent for the whole session: model connections and input devices stay open.
+    agent = _make_agent(d, lambda ev: print(f"  {_ev_text(ev)}", flush=True), yes)
+    warm = getattr(agent, "warm", None)
+    warm_task = asyncio.ensure_future(warm()) if warm else None  # mic starts meanwhile
 
     async def on_utterance(text: str) -> None:
         print(f"> {text}", flush=True)
-        agent = _make_agent(d, lambda ev: print(f"  {_ev_text(ev)}", flush=True), yes)
         res = agent.run(text)
         if inspect.isawaitable(res):
             await res
@@ -171,6 +174,8 @@ async def _listen(lang: str | None, yes: bool) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        if warm_task is not None:
+            warm_task.cancel()
         await d.close()
     return 0
 

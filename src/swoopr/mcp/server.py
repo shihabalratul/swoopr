@@ -93,6 +93,33 @@ class _State:
         self._desktop: Any = None
         self._lock = asyncio.Lock()
         self.last_snapshot: Any = None
+        self.agent: Any = None  # reused across do_task calls (warm connections and devices)
+        self.run_lock = asyncio.Lock()  # one goal at a time drives the desktop
+        self._warm_task: asyncio.Future | None = None
+
+    def get_agent(self, desktop: Any, on_event: Callable[[Any], None], allow_risky: bool) -> Any:
+        """The shared real agent (default factory only); per-call events and risk setting."""
+        async def confirm_cb(*_a: Any, **_k: Any) -> bool:
+            return allow_risky
+
+        if self.agent is None or self.agent.desktop is not desktop:
+            self.agent = _make_agent(desktop, on_event, allow_risky, None)
+        self.agent.on_event = on_event
+        self.agent.executor.confirm = confirm_cb
+        return self.agent
+
+    def warm_in_background(self, desktop: Any) -> None:
+        """Warm start after the desktop opens: capture stream, input devices, model link."""
+        if self._warm_task is not None or self.agent_factory is not None:
+            return
+
+        async def go() -> None:
+            try:
+                await self.get_agent(desktop, lambda _e: None, False).warm()
+            except Exception as e:  # noqa: BLE001 - warm start is an optimisation only
+                log.info("warm start skipped: %r", e)
+
+        self._warm_task = asyncio.ensure_future(go())
 
     async def desktop(self) -> Any:
         if self._desktop is not None:
@@ -112,6 +139,7 @@ class _State:
                     d = await d
                 await d.start()
                 self._desktop = d
+                self.warm_in_background(d)
         return self._desktop
 
     async def close(self) -> None:
@@ -313,10 +341,14 @@ def build_server(
             loop.create_task(ctx.report_progress(n, message=msg))
 
         try:
-            agent = _make_agent(d, on_event, confirm, st.agent_factory)
-            res = agent.run(goal)
-            if inspect.isawaitable(res):
-                res = await res
+            async with st.run_lock:
+                if st.agent_factory is None:
+                    agent = st.get_agent(d, on_event, confirm)
+                else:
+                    agent = _make_agent(d, on_event, confirm, st.agent_factory)
+                res = agent.run(goal)
+                if inspect.isawaitable(res):
+                    res = await res
         except ImportError as e:
             return f"do_task unavailable: {e}"
         except Exception as e:  # noqa: BLE001

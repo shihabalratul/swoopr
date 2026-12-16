@@ -128,6 +128,15 @@ class LLM:
     async def aclose(self) -> None:
         await self._client.aclose()
 
+    async def warm(self, timeout: float = 5.0) -> bool:
+        """Open the pooled HTTP/2 connection (DNS + TCP + TLS) ahead of the first real call.
+        A header-only request: no tokens, no cost. Any HTTP answer counts as warm."""
+        try:
+            await self._client.request("HEAD", "models", timeout=timeout)
+        except Exception:  # noqa: BLE001 - best effort; the real call will retry
+            return False
+        return True
+
     # ------------------------------------------------------------------ plumbing
     def _body(self, messages: Messages, max_tokens: int, **extra: Any) -> dict[str, Any]:
         body: dict[str, Any] = {
