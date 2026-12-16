@@ -14,7 +14,14 @@ from typing import Any
 
 from swoopr.brain.appnotes import AppNotes
 from swoopr.brain.decision import LazyDecider
-from swoopr.brain.executor import REASON_DECLINED, REASON_REFUSED, ConfirmFn, Executor
+from swoopr.brain.executor import (
+    REASON_DECLINED,
+    REASON_NEEDS_PIXELS,
+    REASON_REFUSED,
+    ConfirmFn,
+    Executor,
+    bounds_are_screen,
+)
 from swoopr.brain.llm import LLM, Ledger
 from swoopr.brain.planner import Planner
 from swoopr.brain.replay import Recipe, ReplayCache
@@ -556,7 +563,8 @@ class Agent:
                 kind = outcome[0]
                 # Done planned blind together with its actions: a free local check (one
                 # ~50 ms frame, no model call) that the screen really changed.
-                if (kind == "done" and len(history) > acted_before
+                acted = [r for r in history[acted_before:] if r.step.do not in ("mark", "say")]
+                if (kind == "done" and acted
                         and not await self._screen_changed(img, res)):
                     await self._emit("vision_unchanged", round=n)
                     kind = "exhausted"
@@ -649,6 +657,9 @@ class Agent:
         tm = res.timings_ms
         planner = self.vision_planner if vision else self.planner
         notes = self.notes.load(snap.app)
+        if not vision and self.overlay is not None and not bounds_are_screen(self.desktop):
+            notes = [*notes, 'To show/mark something here, output {"do":"look"} first '
+                     "(element positions are window-relative on this desktop)."]
         q: asyncio.Queue = asyncio.Queue()
         t_plan = time.perf_counter()
 
@@ -708,6 +719,8 @@ class Agent:
                 if not r.ok:
                     if self._abort(r, res):
                         return ("abort",)
+                    if r.detail.startswith(REASON_NEEDS_PIXELS) and not vision:
+                        return ("look",)  # place the mark from a screenshot instead
                     return ("mismatch", r.mismatch or Mismatch(step_id=step.id, reason=r.detail))
                 if len([x for x in history if x.ok]) >= self.max_actions:
                     res.error = "action limit reached"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+import os
 import time
 from collections.abc import Awaitable, Callable
 from difflib import SequenceMatcher
@@ -29,6 +30,17 @@ ConfirmFn = Callable[[str], Awaitable[bool] | bool]
 REASON_DECLINED = "declined by user"
 REASON_REFUSED = "refused by safety policy"
 REASON_MISSING = "target not found"
+REASON_NEEDS_PIXELS = "element position unknown here (window-relative bounds): mark by pixel"
+
+
+def bounds_are_screen(desktop) -> bool:
+    """Are Element.bounds screen coordinates? On GNOME Wayland AT-SPI reports positions relative
+    to the app's window and nothing tells where the window is (measured 2026-12-16), so marks
+    must be placed from a screenshot there. Backends may declare ``BOUNDS_ARE_SCREEN``."""
+    v = getattr(desktop, "BOUNDS_ARE_SCREEN", None)
+    if v is not None:
+        return bool(v)
+    return os.environ.get("XDG_SESSION_TYPE", "").lower() != "wayland"
 
 NEEDS_TARGET = {"click", "double_click", "right_click", "set_value"}
 OPTIONAL_TARGET = {"type", "scroll"}
@@ -378,6 +390,8 @@ class Executor:
             el = snap.get(step.target) if snap and step.target else None
             if el is None or el.bounds is None:
                 return self._fail(step, f"{REASON_MISSING}: {step.target}", "", t)
+            if not bounds_are_screen(self.desktop):
+                return self._fail(step, REASON_NEEDS_PIXELS, "", t)
             b = el.bounds
             kw_avoid = _nearby_text(snap, el)
             shape = shape or "box"

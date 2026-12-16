@@ -264,3 +264,42 @@ def test_listener_reports_speech_end_before_transcribing():
                    on_final=lambda t: order.append(t))
     lis.process("end")
     assert order == ["end", "stt", "hello"]
+
+
+async def test_wayland_window_relative_bounds_mark_from_a_screenshot(tmp_path):
+    """GNOME Wayland: AT-SPI bounds are window-relative -> the agent looks and marks by pixel."""
+    srv = FakeServer()
+    srv.stream_scripts = [
+        [json.dumps({"id": 1, "do": "mark", "target": "e1", "text": "here"}) + "\n"],
+        [json.dumps({"id": 2, "do": "mark", "x": 50, "y": 40, "text": "here"}) + "\n",
+         json.dumps({"done": True, "say": "There"}) + "\n"],
+    ]
+    llm = srv.llm(tmp_path)
+
+    class WaylandDesk(FakeDesk):
+        BOUNDS_ARE_SCREEN = False
+
+    els = [el(f"e{i}", "button", f"B{i}", bounds=Rect(10, 10, 20, 20)) for i in range(1, 5)]
+    d = WaylandDesk(els)
+    d.shot = Image(b"\xff\xd8", 100, 100, coord_width=200, coord_height=200)
+    ov = RecOverlay()
+    ag = Agent(d, llm, llm, replay=ReplayCache(tmp_path / "r.json"), overlay=ov,
+               vision_settle_ms=0, vision_settle_poll_ms=0)
+    res = await ag.run("show me B1")
+    marks = [c for c in ov.calls if c[0] != "lip"]
+    assert res.ok and marks == [("circle", 100, 80, {"w": 40.0, "text": "here"})]
+    assert isinstance(srv.requests[1]["messages"][1]["content"], list)  # 2nd call had the image
+
+
+def test_bounds_are_screen_defaults_by_session(monkeypatch):
+    from swoopr.brain.executor import bounds_are_screen
+
+    class D:
+        pass
+
+    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+    assert not bounds_are_screen(D())
+    monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
+    assert bounds_are_screen(D())
+    D.BOUNDS_ARE_SCREEN = False
+    assert not bounds_are_screen(D())

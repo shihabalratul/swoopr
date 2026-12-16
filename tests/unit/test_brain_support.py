@@ -152,6 +152,8 @@ def el(id_: str, role: str, name: str | None = None, text: str | None = None, **
 class FakeDesk:
     """Minimal Desktop double; ``on_click`` / ``on_key`` / ``on_launch`` callbacks mutate it."""
 
+    BOUNDS_ARE_SCREEN = True
+
     def __init__(
         self, elements: list[Element] | None = None, window: str = "Home", app: str = "test.app"
     ):
