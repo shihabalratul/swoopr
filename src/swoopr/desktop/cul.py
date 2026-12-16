@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from swoopr.desktop import windowsel
 from swoopr.desktop.base import Scope
 from swoopr.desktop.convert import build_snapshot
 from swoopr.types import ActionResult, Element, Image, Snapshot
@@ -64,6 +65,7 @@ class _State:
     scope: Scope = "focused_window"
     max_nodes: int = 400
     snapshot: Snapshot | None = None
+    window: str | None = None
 
 
 class CulDesktop:
@@ -80,6 +82,7 @@ class CulDesktop:
         self._seq = 0
         self.last_call_ms: float = 0.0
         self.ready_blockers: list[str] = []
+        self.target_window: str | None = None  # default window target for snapshot()
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -164,10 +167,31 @@ class CulDesktop:
         fw = p.get("focused_window")
         return fw if isinstance(fw, dict) else None
 
-    async def _scope_args(self, scope: Scope) -> dict:
+    @staticmethod
+    def _args_for(w: dict, scope: Scope) -> dict | None:
+        if scope == "focused_window" and w.get("window_id") is not None:
+            return {"window_id": w["window_id"]}
+        if w.get("pid"):
+            return {"pid": w["pid"]}
+        if w.get("app_id") or w.get("app_name"):
+            return {"app_name_or_bundle_identifier": w.get("app_id") or w.get("app_name")}
+        return None
+
+    async def _scope_args(self, scope: Scope, window: str | None = None) -> dict:
         if scope == "desktop":
             return {}
-        fw = await self._focused_window()
+        window = window or self.target_window
+        fw = None if window else await self._focused_window()
+        if window or (fw and windowsel.is_shell(fw.get("app_id") or fw.get("app_name"), fw.get("title"))):
+            # Explicit target, or the focused window is the desktop shell: choose from the real window list.
+            pick = windowsel.pick_window(await self.windows(), window)
+            if pick is None and window:
+                raise CulError(f"no window matches {window!r}")
+            if pick is not None:
+                args = self._args_for(pick, scope)
+                if args:
+                    return args
+            fw = None if window else fw
         if fw:
             if scope == "focused_window" and fw.get("window_id") is not None:
                 return {"window_id": fw["window_id"]}
@@ -211,13 +235,34 @@ class CulDesktop:
         st.snapshot = snap
         return snap
 
-    async def snapshot(self, scope: Scope = "focused_window", *, max_nodes: int = 400) -> Snapshot:
+    async def snapshot(
+        self, scope: Scope = "focused_window", *, max_nodes: int = 400, window: str | None = None,
+    ) -> Snapshot:
         async with self._lock:
-            return await self._snapshot_locked(scope, max_nodes)
+            return await self._snapshot_locked(scope, max_nodes, window)
 
-    async def _snapshot_locked(self, scope: Scope, max_nodes: int) -> Snapshot:
+    async def activate(self, window: str) -> ActionResult:
+        """Best effort: CUL activate_window when the helper offers it, else AT-SPI grab_focus."""
         t0 = time.perf_counter()
-        target = await self._scope_args(scope)
+        pick = windowsel.pick_window(await self.windows(), window)
+        if pick is None:
+            return ActionResult(False, f"no window matches {window!r}")
+        if pick.get("window_id") is not None:
+            try:
+                async with self._lock:
+                    p, _, _ = await self._call("activate_window", {"window_id": pick["window_id"]})
+                if not p.get("error"):
+                    return ActionResult(True, pick.get("title") or "", route="cul-activate",
+                                        latency_ms=(time.perf_counter() - t0) * 1000)
+            except CulError as e:
+                log.debug("activate_window failed: %r", e)
+        from swoopr.desktop.atspi import AtspiDesktop
+
+        return await AtspiDesktop().activate(pick.get("title") or window)
+
+    async def _snapshot_locked(self, scope: Scope, max_nodes: int, window: str | None = None) -> Snapshot:
+        t0 = time.perf_counter()
+        target = await self._scope_args(scope, window)
         args = {
             **target,
             "include_screenshot": False,
@@ -232,6 +277,7 @@ class CulDesktop:
             self.ready_blockers = list((payload.get("readiness") or {}).get("blockers") or [])
             raise CulError(payload.get("message") or payload["accessibility_error"])
         self._st.scope = scope
+        self._st.window = window or self.target_window
         return self._ingest(payload, ms=ms, max_nodes=max_nodes, window_id=target.get("window_id"))
 
     async def find(self, query: str, *, role: str | None = None, limit: int = 10) -> list[Element]:
@@ -290,7 +336,7 @@ class CulDesktop:
                 if err and attempt == 0 and element is not None and "not the cached snapshot" in str(err):
                     # Stale snapshot: re-read the same scope, re-resolve the element by stable id, retry once.
                     try:
-                        await self._snapshot_locked(self._st.scope, self._st.max_nodes)
+                        await self._snapshot_locked(self._st.scope, self._st.max_nodes, self._st.window)
                     except CulError:
                         break
                     continue

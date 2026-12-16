@@ -1,0 +1,83 @@
+# ruff: noqa: E501
+# ruff: noqa: E501
+import asyncio
+
+import pytest
+
+from swoopr.agent import Agent
+from swoopr.desktop import windowsel
+from swoopr.desktop.atspi import parse_combo
+from swoopr.desktop.fake import FakeDesktop, make_snapshot
+
+WINS = [
+    {"window_id": 1, "title": "Main stage", "app_id": "gnome-shell", "focused": True},
+    {"window_id": 2, "title": "Notes - Editor", "app_id": "gedit", "focused": False},
+    {"window_id": 3, "title": "Swoopr Scratch ab12", "app_id": "scratch_app.py", "focused": False},
+]
+
+
+def test_shell_never_focused_when_real_window_exists():
+    assert windowsel.pick_window(WINS)["window_id"] == 3  # most recent real window
+    wins = [dict(w) for w in WINS]
+    wins[1]["focused"] = True
+    assert windowsel.pick_window(wins)["window_id"] == 2  # active real window beats recency
+
+
+def test_shell_only_falls_back_to_shell():
+    assert windowsel.pick_window(WINS[:1])["app_id"] == "gnome-shell"
+    assert windowsel.pick_window([]) is None
+
+
+def test_query_matching():
+    assert windowsel.pick_window(WINS, "scratch ab12")["window_id"] == 3
+    assert windowsel.pick_window(WINS, r"Notes.*Editor")["window_id"] == 2
+    assert windowsel.pick_window(WINS, "gedit")["window_id"] == 2
+    assert windowsel.pick_window(WINS, "nonexistent") is None
+
+
+def test_goal_detection():
+    assert windowsel.find_in_text('In the window "Swoopr Scratch ab12", click Go', WINS) == "Swoopr Scratch ab12"
+    assert windowsel.find_in_text("open gedit and type", WINS) == "gedit"
+    assert windowsel.find_in_text("click the button", WINS) is None
+    assert windowsel.find_in_text('click "Main stage"', WINS) is None  # shell is never auto-targeted
+
+
+def test_parse_combo():
+    assert parse_combo("Return") == [0xFF0D]
+    assert parse_combo("ctrl+shift+T") == [0xFFE3, 0xFFE1, ord("t")]
+    assert parse_combo("alt+F4") == [0xFFE9, 0xFFC1]
+    with pytest.raises(ValueError):
+        parse_combo("hyper+x")
+
+
+def test_fake_snapshot_window_and_activate():
+    async def go():
+        d = FakeDesktop(make_snapshot([("button", "Go")]), windows=[dict(w) for w in WINS])
+        await d.snapshot(window="scratch")
+        assert d.actions[-1][2]["window"] == "scratch"
+        with pytest.raises(LookupError):
+            await d.snapshot(window="zzz")
+        r = await d.activate("Notes")
+        assert r.ok and (await d.windows())[1]["focused"]
+        assert not (await d.activate("zzz")).ok
+
+    asyncio.run(go())
+
+
+def test_agent_uses_target_for_every_snapshot():
+    class Boom:
+        planner_llm = None
+
+    async def go():
+        d = FakeDesktop(make_snapshot([("button", "Go")]), windows=[dict(w) for w in WINS])
+        a = Agent.__new__(Agent)
+        a.desktop, a.window, a.target_window = d, None, None
+        await a._resolve_target('In "Swoopr Scratch ab12" click Go')
+        assert a.target_window == "Swoopr Scratch ab12"
+        await a._snapshot()
+        assert d.actions[-1][2]["window"] == "Swoopr Scratch ab12"
+        a.window = "gedit"
+        await a._resolve_target("anything")
+        assert a.target_window == "gedit"  # explicit target wins
+
+    asyncio.run(go())

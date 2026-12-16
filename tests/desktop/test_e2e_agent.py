@@ -4,12 +4,11 @@ import os
 import time
 
 import pytest
+from conftest import wait_for_window
 
 from swoopr.agent import from_env
 from swoopr.config import load_env
 from swoopr.desktop.atspi import AtspiDesktop
-
-from conftest import wait_for_window
 
 pytestmark = [pytest.mark.desktop, pytest.mark.live_llm]
 

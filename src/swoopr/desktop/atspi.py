@@ -14,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 
+from swoopr.desktop import windowsel
 from swoopr.desktop.base import Scope
 from swoopr.desktop.convert import norm_role, norm_states
 from swoopr.types import ActionResult, Element, Image, Rect, Snapshot, stable_id
@@ -95,13 +96,36 @@ def _bounds(acc) -> Rect | None:
     return Rect(ext.x, ext.y, ext.width, ext.height)
 
 
-def active_window():
-    """(app, window) accessibles of the active toplevel, or (None, None)."""
+def _visible_toplevels() -> list[tuple[Any, Any, set[str]]]:
+    """(app, window, states) for showing toplevels, in AT-SPI registration order (oldest app first)."""
+    out = []
     for app, w in _toplevels():
         names = _states(w)
-        if "active" in names:
-            return app, w
-    return None, None
+        if "showing" in names or "visible" in names or "active" in names:
+            out.append((app, w, names))
+    return out
+
+
+def find_window(query: str | None = None):
+    """(app, window) for the target window, or (None, None).
+
+    No query: the ACTIVE real application window; desktop shells (gnome-shell "Main stage", plasmashell...)
+    only if nothing else exists; otherwise the most recently registered app window.
+    With a query (title substring/regex or app name): best match, real windows before shell surfaces.
+    """
+    tl = _visible_toplevels()
+    items = [{"app_id": _safe(a.get_name) or "", "title": _safe(w.get_name) or "", "focused": "active" in st,
+              "_i": i} for i, (a, w, st) in enumerate(tl)]
+    pick = windowsel.pick_window(items, query)
+    if pick is None:
+        return None, None
+    app, win, _ = tl[pick["_i"]]
+    return app, win
+
+
+def active_window():
+    """(app, window) accessibles of the active (non-shell preferred) toplevel, or (None, None)."""
+    return find_window(None)
 
 
 def active_app_name() -> str | None:
@@ -111,10 +135,7 @@ def active_app_name() -> str | None:
 
 def list_toplevels() -> list[dict]:
     out = []
-    for app, w in _toplevels():
-        names = _states(w)
-        if "showing" not in names and "visible" not in names and "active" not in names:
-            continue
+    for app, w, names in _visible_toplevels():
         b = _bounds(w)
         out.append({
             "window_id": None,
@@ -184,6 +205,44 @@ def walk_window(root, *, max_nodes: int = 400, max_depth: int = 24, budget_s: fl
     return elements, refs, truncated
 
 
+_KEYSYMS = {
+    "return": 0xFF0D, "enter": 0xFF0D, "tab": 0xFF09, "escape": 0xFF1B, "esc": 0xFF1B, "backspace": 0xFF08,
+    "delete": 0xFFFF, "del": 0xFFFF, "space": 0x20, "left": 0xFF51, "up": 0xFF52, "right": 0xFF53,
+    "down": 0xFF54, "home": 0xFF50, "end": 0xFF57, "pageup": 0xFF55, "page_up": 0xFF55,
+    "pagedown": 0xFF56, "page_down": 0xFF56, "insert": 0xFF63,
+}
+_MODSYMS = {
+    "ctrl": 0xFFE3, "control": 0xFFE3, "shift": 0xFFE1, "alt": 0xFFE9, "super": 0xFFEB, "meta": 0xFFEB,
+    "win": 0xFFEB, "cmd": 0xFFEB,
+}
+
+
+def parse_combo(combo: str) -> list[int]:
+    """'ctrl+shift+t' -> [ctrl, shift, 't'] X11 keysyms (modifiers first, key last)."""
+    parts = [p.strip() for p in combo.replace(" ", "+").split("+") if p.strip()] if combo.strip() != "+" else ["plus"]
+    if not parts:
+        raise ValueError("empty key combo")
+    *mods, key = parts
+    out = []
+    for m in mods:
+        sym = _MODSYMS.get(m.lower())
+        if sym is None:
+            raise ValueError(f"unknown modifier {m!r} in {combo!r}")
+        out.append(sym)
+    k = key.lower()
+    if k in _KEYSYMS:
+        out.append(_KEYSYMS[k])
+    elif len(k) > 1 and k[0] == "f" and k[1:].isdigit() and 1 <= int(k[1:]) <= 12:
+        out.append(0xFFBE + int(k[1:]) - 1)
+    elif k == "plus":
+        out.append(ord("+"))
+    elif len(key) == 1:
+        out.append(ord(key.lower() if mods else key))
+    else:
+        raise ValueError(f"unknown key {key!r} in {combo!r}")
+    return out
+
+
 class AtspiDesktop:
     """Read-mostly fallback. One worker thread owns all AT-SPI calls."""
 
@@ -192,6 +251,7 @@ class AtspiDesktop:
         self._refs: dict[str, Any] = {}
         self._snap: Snapshot | None = None
         self._n = 0
+        self.target_window: str | None = None  # default window target for snapshot()
 
     async def _run(self, fn, *a):
         return await asyncio.get_running_loop().run_in_executor(self._pool, fn, *a)
@@ -203,9 +263,10 @@ class AtspiDesktop:
         self._pool.shutdown(wait=False)
 
     # --------------------------------------------------------------- reads
-    def _snapshot_sync(self, scope: Scope, max_nodes: int) -> Snapshot:
+    def _snapshot_sync(self, scope: Scope, max_nodes: int, window: str | None = None) -> Snapshot:
         t0 = time.perf_counter()
-        app, win = active_window()
+        window = window or self.target_window
+        app, win = find_window(window)
         if scope == "desktop":
             raise NotImplementedError("AtspiDesktop does not support scope='desktop'")
         if win is None:
@@ -222,8 +283,23 @@ class AtspiDesktop:
         self._snap = snap
         return snap
 
-    async def snapshot(self, scope: Scope = "focused_window", *, max_nodes: int = 400) -> Snapshot:
-        return await self._run(self._snapshot_sync, scope, max_nodes)
+    async def snapshot(
+        self, scope: Scope = "focused_window", *, max_nodes: int = 400, window: str | None = None,
+    ) -> Snapshot:
+        return await self._run(self._snapshot_sync, scope, max_nodes, window)
+
+    async def activate(self, window: str) -> ActionResult:
+        """Best effort: grab focus on the window's frame (compositors may refuse; Wayland blocks focus stealing)."""
+        def do():
+            _, win = find_window(window)
+            if win is None:
+                return False, f"no window matches {window!r}", None
+            ci = _safe(win.get_component_iface)
+            ok = bool(ci and _safe(ci.grab_focus, False))
+            if not ok:
+                ok = bool(_safe(lambda: _atspi().Component.grab_focus(win), False))
+            return ok, _safe(win.get_name) or "", "atspi-grab-focus"
+        return await self._run(self._timed, do)
 
     async def find(self, query: str, *, role: str | None = None, limit: int = 10) -> list[Element]:
         snap = self._snap or await self.snapshot()
@@ -324,7 +400,19 @@ class AtspiDesktop:
 
     async def key(self, combo: str, *, observe: bool = False) -> ActionResult:
         def do():
-            return False, "AtspiDesktop cannot synthesize key combos on this backend; use CulDesktop", None
+            try:
+                seq = parse_combo(combo)
+            except ValueError as e:
+                return False, str(e), None
+            A = _atspi()
+            mods, key = seq[:-1], seq[-1]
+            ok = True
+            for m in mods:
+                ok &= bool(A.generate_keyboard_event(m, None, A.KeySynthType.PRESS))
+            ok &= bool(A.generate_keyboard_event(key, None, A.KeySynthType.PRESS | A.KeySynthType.RELEASE))
+            for m in reversed(mods):
+                ok &= bool(A.generate_keyboard_event(m, None, A.KeySynthType.RELEASE))
+            return ok, "" if ok else "keyboard synthesis refused by the session", "atspi-keyboard"
         return await self._observe(await self._run(self._timed, do), observe)
 
     async def scroll(self, target: str | None, dy: int, *, observe: bool = False) -> ActionResult:

@@ -121,8 +121,13 @@ class Agent:
         max_rounds: int = 6,
         max_actions: int = 40,
         expect_wait_ms: int = 800,
+        window: str | None = None,
+        focus_guard: bool = True,
     ):
         self.desktop = desktop
+        self.window = window  # explicit target (constructor); never overwritten
+        self.target_window: str | None = window  # effective target for the current run
+        self.focus_guard = focus_guard
         self.planner_llm = planner_llm
         self.executor_llm = executor_llm or planner_llm
         self.planner = Planner(planner_llm)
@@ -133,6 +138,7 @@ class Agent:
             policy=SafetyPolicy(),
             confirm=confirm,
             expect_wait_ms=expect_wait_ms,
+            snapshot_fn=self._snapshot,
         )
         self.replay = replay if replay is not None else ReplayCache()
         self.on_event = on_event
@@ -153,6 +159,29 @@ class Agent:
             ls.append(self.executor_llm.ledger)
         return ls
 
+    async def _snapshot(self) -> Snapshot:
+        """All agent/executor/verifier snapshots go through here (one shared window target)."""
+        if self.target_window:
+            return await self.desktop.snapshot(window=self.target_window)
+        return await self.desktop.snapshot()
+
+    async def _resolve_target(self, goal: str) -> None:
+        """Explicit window wins; else a quoted title/app name from the goal."""
+        self.target_window = self.window
+        if not self.window:
+            try:
+                from swoopr.desktop.windowsel import find_in_text
+
+                self.target_window = find_in_text(goal, await self.desktop.windows())
+            except Exception:  # noqa: BLE001 - detection is best effort
+                self.target_window = None
+        if self.target_window:
+            try:  # best effort: bring the target forward so synthesized keys land in it
+                r = await self.desktop.activate(self.target_window)
+                await self._emit("activate", window=self.target_window, ok=r.ok, detail=r.detail)
+            except Exception:  # noqa: BLE001
+                pass
+
     # ------------------------------------------------------------------ run
     async def run(self, goal: str) -> RunResult:
         t_start = time.perf_counter()
@@ -160,6 +189,18 @@ class Agent:
         res = RunResult(ok=False)
         tm = res.timings_ms
         try:
+            await self._resolve_target(goal)
+            if self.target_window:
+                await self._emit("target_window", window=self.target_window)
+            if hasattr(self.desktop, "target_window"):
+                self.desktop.target_window = self.target_window
+            # Safety: with a target window, input is refused unless that window has focus.
+            if self.target_window and self.focus_guard:
+                from swoopr.desktop.guard import FocusGuard
+
+                self.executor.desktop = FocusGuard(self.desktop, self.target_window)
+            else:
+                self.executor.desktop = self.desktop
             await self._run(goal, res, t_start)
         except asyncio.CancelledError:
             raise
@@ -193,7 +234,7 @@ class Agent:
         ex.goal = goal
         ex.remap.clear()
         t = time.perf_counter()
-        snap0 = await self.desktop.snapshot()
+        snap0 = await self._snapshot()
         tm["first_snapshot"] = (time.perf_counter() - t) * 1000
         ex.remember(snap0)
         app = snap0.app
@@ -250,7 +291,7 @@ class Agent:
         rounds = 0
         while True:
             t = time.perf_counter()
-            snap = await self.desktop.snapshot()
+            snap = await self._snapshot()
             tm["snapshot_plan"] = tm.get("snapshot_plan", 0.0) + (time.perf_counter() - t) * 1000
             ex.remember(snap)
             await self._emit("route", route="plan", round=rounds, replans=res.replans)
@@ -378,6 +419,7 @@ def from_env(
     *,
     confirm: ConfirmFn | None = None,
     on_event: EventFn | None = None,
+    window: str | None = None,
 ) -> Agent:
     """Build an Agent from SWOOPR_* settings (any OpenAI-compatible endpoint)."""
     from swoopr.config import ModelConfig, load_env
@@ -392,4 +434,4 @@ def from_env(
         )
     planner = LLM(pcfg)
     executor = LLM(ecfg) if ecfg.model and ecfg != pcfg else planner
-    return Agent(desktop, planner, executor, confirm=confirm, on_event=on_event)
+    return Agent(desktop, planner, executor, confirm=confirm, on_event=on_event, window=window)

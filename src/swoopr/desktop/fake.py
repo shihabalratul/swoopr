@@ -14,6 +14,7 @@ import itertools
 from collections.abc import Callable, Sequence
 from typing import Literal
 
+from swoopr.desktop import windowsel
 from swoopr.desktop.base import Scope
 from swoopr.types import ActionResult, Element, Image, Rect, Snapshot, stable_id
 
@@ -66,6 +67,7 @@ class FakeDesktop:
         self._windows = windows if windows is not None else [
             {"window_id": 1, "title": "Fake Window", "app_id": "fake-app", "focused": True}]
         self.actions: list[tuple[str, object, dict]] = []
+        self.target_window: str | None = None
         self.started = False
         self.closed = False
         self.screenshot_image = Image(b"\xff\xd8\xff\xd9", 1, 1)
@@ -95,12 +97,26 @@ class FakeDesktop:
     async def close(self) -> None:
         self.closed = True
 
-    async def snapshot(self, scope: Scope = "focused_window", *, max_nodes: int = 400) -> Snapshot:
-        self.actions.append(("snapshot", scope, {"max_nodes": max_nodes}))
+    async def snapshot(
+        self, scope: Scope = "focused_window", *, max_nodes: int = 400, window: str | None = None,
+    ) -> Snapshot:
+        window = window or self.target_window
+        self.actions.append(("snapshot", scope, {"max_nodes": max_nodes, "window": window}))
         s = self.current
+        if window and windowsel.pick_window(self._windows, window) is None and not callable(self._script):
+            raise LookupError(f"no window matches {window!r}")
         if len(s.elements) > max_nodes:
             return Snapshot(s.id, s.app, s.window, s.elements[:max_nodes], s.focused, True, s.captured_ms)
         return s
+
+    async def activate(self, window: str) -> ActionResult:
+        w = windowsel.pick_window(self._windows, window)
+        self.actions.append(("activate", window, {}))
+        if w is None:
+            return ActionResult(False, f"no window matches {window!r}", route="fake")
+        for x in self._windows:
+            x["focused"] = x is w
+        return ActionResult(True, w.get("title") or "", route="fake")
 
     async def find(self, query: str, *, role: str | None = None, limit: int = 10) -> list[Element]:
         self.actions.append(("find", query, {"role": role}))
