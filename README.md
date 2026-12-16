@@ -51,13 +51,32 @@ SWOOPR_BASE_URL=https://openrouter.ai/api/v1
 OPENROUTER_API_KEY=sk-or-...
 SWOOPR_PLANNER_MODEL=qwen/qwen3.7-flash
 SWOOPR_EXECUTOR_MODEL=mistralai/mistral-nemo
+SWOOPR_VISION_MODEL=qwen/qwen4-35b-a3b        # reads the screen in apps without accessibility
+SWOOPR_STT_PREFER=cloud                        # speech via OpenRouter (Voxtral), more accurate
+SWOOPR_STT_MODEL=mistralai/voxtral-small-24b-2507
 ```
 
 Any OpenAI-compatible endpoint works: set `SWOOPR_BASE_URL`, `SWOOPR_API_KEY` and the model names.
 
-## Use it
+## Talk to it (the app)
+
+Swoopr runs in the background. All you see is a small strip, the **Horizon lip**, on the bottom
+edge of the screen.
+
+1. Press **Super + /** (or click the lip). Swoopr starts if it isn't running and starts listening.
+2. Say what you want: *"open GitHub in Zen browser"*, *"show me where the export button is"*.
+   Swoopr keeps listening and a small decision model ignores conversation that isn't for it;
+   *"Swoopr, …"* always counts.
+3. Before anything risky (send, delete, pay, create) the lip rises and asks; say **"yes"**.
+4. Say **"stop listening"**, press Super + / again, or click the lip to stop.
+
+`swoopr setup` adds the shortcut (GNOME) and an app-menu entry. Swoopr can also draw on the
+screen (circles, arrows, labels) to point things out; clicks pass straight through.
+
+## Use it from a terminal
 
 ```bash
+swoopr app                                            # the always-on app (lip + voice)
 swoopr "open the Files app and search for invoice"   # text
 swoopr listen --lang en                               # voice (Ctrl+C to stop)
 swoopr doctor                                         # check your setup
