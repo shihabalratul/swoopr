@@ -100,10 +100,28 @@ class ActionResult:
 
 @dataclass
 class Image:
+    """A screenshot as sent to a vision model.
+
+    ``width``/``height`` are the returned image's pixels (what the model sees). ``coord_width`` /
+    ``coord_height`` are the backend's input-coordinate pixels for the same area (0 = same as image).
+    ``window_relative``: the image is a crop of one window; coordinate clicks must be sent relative to it.
+    ``origin``: screen position of the crop's top-left in coordinate pixels, when known (needed by drag).
+    """
+
     data: bytes
     width: int
     height: int
     mime: str = "image/jpeg"
+    coord_width: int = 0
+    coord_height: int = 0
+    window_relative: bool = False
+    origin: tuple[int, int] | None = None
+
+    def to_coords(self, x: float, y: float) -> tuple[int, int]:
+        """Map a point in image pixels to backend coordinate pixels (same frame as the image)."""
+        sx = (self.coord_width / self.width) if self.coord_width and self.width else 1.0
+        sy = (self.coord_height / self.height) if self.coord_height and self.height else 1.0
+        return round(x * sx), round(y * sy)
 
 
 # --------------------------------------------------------------------------- plans
@@ -111,6 +129,8 @@ class Image:
 Action = Literal[
     "launch", "open", "shortcut",  # direct actions: never need a model
     "click", "double_click", "right_click", "type", "key", "scroll", "set_value",
+    "drag",  # pixel drag (vision mode): x,y -> x2,y2
+    "look",  # take a screenshot and re-plan from it (vision mode)
     "wait_for", "ask", "say",
 ]
 DIRECT_ACTIONS = frozenset({"launch", "open", "shortcut"})
@@ -135,6 +155,11 @@ class Step(BaseModel):
     keys: str | None = None  # "ctrl+l", "Return"
     app: str | None = None
     uri: str | None = None
+    # Vision mode: pixel coordinates in the last screenshot shown to the planner (image pixels).
+    x: int | None = None
+    y: int | None = None
+    x2: int | None = None
+    y2: int | None = None
     pre: Cond | None = None
     expect: Cond | None = None
     risk: Literal["low", "medium", "high"] = "low"
