@@ -9,7 +9,7 @@ import sys
 import time
 from typing import Any
 
-COMMANDS = ("run", "listen", "mcp", "doctor", "bench")
+COMMANDS = ("run", "listen", "mcp", "doctor", "bench", "setup", "settings")
 
 
 def _version() -> str:
@@ -47,6 +47,14 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--project", action="store_true", help="install: project-scoped config")
 
     sub.add_parser("doctor", help="check readiness and print per-distro fixes")
+
+    su = sub.add_parser("setup", help="one-time setup: choose what Swoopr may do (one prompt)")
+    su.add_argument("--yes", action="store_true", help="accept the defaults, no questions")
+    su.add_argument("--json", action="store_true", help="machine-readable output (for the GUI)")
+
+    se = sub.add_parser("settings", help="show or change settings and permissions")
+    se.add_argument("args", nargs="*", help="set KEY VALUE | permission ID on|off")
+    se.add_argument("--json", action="store_true")
 
     b = sub.add_parser("bench", help="time snapshot / planner / decision")
     b.add_argument("-n", type=int, default=5, help="snapshot repetitions")
@@ -223,6 +231,99 @@ async def _time_llm(role: str) -> tuple[str, float, str]:
     return name, (time.perf_counter() - t) * 1000, note
 
 
+def _setup_ctx() -> Any:
+    from swoopr.setup import Ctx
+
+    return Ctx()
+
+
+class _PrintUI:
+    def progress(self, msg: str) -> None:
+        print(f"  {msg}", flush=True)
+
+
+def _ask(prompt: str, default: bool) -> str:
+    try:
+        ans = input(f"{prompt} [{'Y/n/later' if default else 'y/N/later'}] ").strip().lower()
+    except EOFError:
+        ans = ""
+    if ans.startswith("l"):
+        return "ask_later"
+    if not ans:
+        return "allowed" if default else "declined"
+    return "allowed" if ans.startswith("y") else "declined"
+
+
+def _cmd_setup(args: Any) -> int:
+    import json as _json
+
+    from swoopr import settings
+    from swoopr.env import recover_session_env
+    from swoopr.setup import default_choices, run_setup, status_all
+
+    recover_session_env()
+    ctx = _setup_ctx()
+    caps = status_all(ctx)
+    if args.json and not args.yes:
+        print(_json.dumps({"desktop": ctx.desktop, "capabilities": caps,
+                           "permissions": settings.load()["permissions"]}, indent=2))
+        return 0
+    choices = default_choices(ctx)
+    if not args.yes:
+        print("Swoopr setup. You can change any of this later with `swoopr settings`.\n")
+        for c in caps:
+            st = c["status"]
+            print(f"[{st['state']}] {c['title']}{' (required)' if c['required'] else ''}")
+            print(f"    {c['why']}")
+            if st["state"] in ("enabled", "unavailable"):
+                choices[c["id"]] = "allowed" if st["state"] == "enabled" else "ask_later"
+                continue
+            choices[c["id"]] = _ask("    Turn on?", c["default_on"])
+        if any(c["needs_root"] and choices[c["id"]] == "allowed" for c in caps):
+            print("\nA system password prompt may appear once.")
+    out = run_setup(choices, ctx, None if args.json else _PrintUI())
+    if args.json:
+        print(_json.dumps(out, indent=2))
+        return 0
+    print()
+    for cid, r in out["results"].items():
+        print(f"{'ok  ' if r['ok'] else 'skip'} {cid}: {r['message']}")
+    if out["needs_logout"]:
+        print("\nLog out and back in once so keyboard/mouse control takes effect.")
+    return 0
+
+
+def _cmd_settings(args: Any) -> int:
+    import json as _json
+
+    from swoopr import settings
+    from swoopr.setup import set_permission
+
+    a = args.args
+    try:
+        if a[:1] == ["set"] and len(a) == 3:
+            settings.set_value(a[1], a[2])
+            print(f"{a[1]} = {settings.get(a[1])}")
+            return 0
+        if a[:1] == ["permission"] and len(a) == 3 and a[2] in ("on", "off"):
+            r = set_permission(a[1], a[2] == "on", _setup_ctx(), _PrintUI())
+            print(f"{a[1]}: {r.message or r.state}")
+            return 0 if r.ok or a[2] == "off" else 1
+        if a:
+            print("usage: swoopr settings [set KEY VALUE | permission ID on|off]", file=sys.stderr)
+            return 2
+    except (ValueError, settings.SettingsError) as e:
+        print(f"swoopr: {e}", file=sys.stderr)
+        return 2
+    data = settings.load()
+    if args.json:
+        print(_json.dumps(data, indent=2, sort_keys=True))
+    else:
+        print(f"# {settings.settings_path()}")
+        print(_json.dumps(data, indent=2, sort_keys=True))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse(argv)
     cmd = args.cmd
@@ -236,6 +337,10 @@ def main(argv: list[str] | None = None) -> int:
         from swoopr.doctor import main as doctor_main
 
         return doctor_main()
+    if cmd == "setup":
+        return _cmd_setup(args)
+    if cmd == "settings":
+        return _cmd_settings(args)
     if cmd == "mcp":
         if args.action == "install":
             from swoopr.mcp.install import CLIENTS, install

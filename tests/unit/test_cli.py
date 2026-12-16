@@ -74,3 +74,62 @@ def test_sysgi_noop_when_missing():
     from swoopr._sysgi import ensure_gi
 
     assert ensure_gi(["/nonexistent"]) in ("", None)
+
+
+def _fake_ctx(tmp_path):
+    from swoopr.setup import Ctx, RunResult
+
+    return Ctx(
+        runner=lambda argv, timeout=15: RunResult(0, "false\n"),
+        env={"XDG_CURRENT_DESKTOP": "GNOME", "XDG_CONFIG_HOME": str(tmp_path)},
+        which=lambda n: f"/usr/bin/{n}",
+        exists=lambda p: False, access=lambda p, m: False, listdir=lambda p: [],
+        find_library=lambda n: "libportaudio", input_device_count=lambda: 1,
+        os_release="ID=fedora\n", euid=1000, language="en", voice_engine="local",
+        model_present=lambda lang: True,
+    )
+
+
+def test_setup_json_status(monkeypatch, tmp_path, capsys):
+    import json
+
+    monkeypatch.setenv("SWOOPR_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(cli, "_setup_ctx", lambda: _fake_ctx(tmp_path))
+    assert cli.main(["setup", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["desktop"] == "gnome"
+    ids = [c["id"] for c in data["capabilities"]]
+    assert "input" in ids and "accessibility" in ids
+    assert data["capabilities"][0]["status"]["state"] in ("enabled", "disabled")
+
+
+def test_setup_yes_and_settings(monkeypatch, tmp_path, capsys):
+    import json
+
+    monkeypatch.setenv("SWOOPR_CONFIG_DIR", str(tmp_path / "cfg"))
+    ctx = _fake_ctx(tmp_path)
+    monkeypatch.setattr(cli, "_setup_ctx", lambda: ctx)
+    assert cli.main(["setup", "--yes", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["permissions"]["input"] == "allowed" and out["needs_logout"]
+    assert out["permissions"]["autostart"] == "ask_later"
+    assert cli.main(["settings", "set", "voice.language", "fr"]) == 0
+    assert cli.main(["settings", "permission", "autostart", "on"]) == 0
+    assert cli.main(["settings", "permission", "autostart", "off"]) == 0
+    assert cli.main(["settings", "set", "provider.api_key", "sk-x"]) == 2
+    capsys.readouterr()
+    assert cli.main(["settings", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["voice"]["language"] == "fr" and data["permissions"]["autostart"] == "declined"
+    assert "sk-x" not in json.dumps(data)
+
+
+def test_setup_interactive(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("SWOOPR_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(cli, "_setup_ctx", lambda: _fake_ctx(tmp_path))
+    monkeypatch.setattr("builtins.input", lambda p="": "n")
+    assert cli.main(["setup"]) == 0
+    assert "Swoopr setup" in capsys.readouterr().out
+    from swoopr import settings
+
+    assert settings.get_permission("input") == "declined"
