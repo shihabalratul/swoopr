@@ -165,6 +165,8 @@ class ScreenCapture(Capability):
             "gtk", "wlr", "hyprland") else {suffix}
         if not any(p[:-7] in wanted for p in have):
             return Status("disabled", f"portal backend for {suffix} is not installed")
+        if ctx.screen_approved():
+            return Status("enabled", f"portal + {suffix} backend; screen sharing approved")
         return Status("enabled", f"portal + {suffix} backend installed",
                       note="consent_on_first_use")
 
@@ -178,8 +180,12 @@ class ScreenCapture(Capability):
     def user_step(self, ctx: Ctx, op: str, ui: UI) -> Result:
         if op == "disable":
             return Result(True, "disabled", "Swoopr will not request screen access.")
-        return Result(True, "enabled",
-                      "Your desktop will show its own permission dialog the first time.")
+        if ctx.screen_approved():
+            return Result(True, "enabled", "Screen sharing already approved.")
+        ok, msg = ctx.approve_screen()  # the desktop's own share dialog, once
+        if ok:
+            return Result(True, "enabled", msg)
+        return Result(False, "ask_later", f"Screen sharing not approved yet: {msg}")
 
 
 class Microphone(Capability):

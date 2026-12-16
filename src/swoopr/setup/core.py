@@ -42,6 +42,33 @@ def subprocess_runner(argv: Sequence[str], timeout: float = 15) -> RunResult:
     return RunResult(p.returncode, p.stdout, p.stderr)
 
 
+def _approve_screen() -> tuple[bool, str]:
+    """Open the screen-cast stream once so the desktop asks for screen sharing now (installer
+    time), not in the middle of the first task. Later starts restore silently."""
+    import asyncio
+
+    from swoopr.desktop.capture import CaptureError, ScreencastCapture
+
+    async def go() -> tuple[bool, str]:
+        cap = ScreencastCapture(idle_close_s=0)
+        try:
+            await cap.grab(max_width=64)
+            return True, "screen sharing approved (no further prompts)"
+        except CaptureError as e:
+            return False, str(e)
+        finally:
+            await cap.close()
+
+    return asyncio.run(go())
+
+
+def _screen_approved() -> bool:
+    from swoopr.desktop.capture import token_path
+
+    p = token_path()
+    return p.exists() and p.stat().st_size > 0
+
+
 def _input_device_count() -> int | None:
     try:
         import sounddevice as sd  # type: ignore[import-not-found]
@@ -82,6 +109,8 @@ class Ctx:
     )
     find_library: Callable[[str], str | None] = ctypes.util.find_library
     input_device_count: Callable[[], int | None] = _input_device_count
+    approve_screen: Callable[[], tuple[bool, str]] = _approve_screen
+    screen_approved: Callable[[], bool] = _screen_approved
     os_release: str | None = None
     euid: int = field(default_factory=os.geteuid)
     ensure_model: Callable[[str], Any] = _ensure_model

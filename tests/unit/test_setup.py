@@ -48,7 +48,7 @@ def mkctx(tmp_path, runner=None, desktop="GNOME", tools=("gsettings", "gdbus", "
         voice_engine="local",
         model_present=lambda lang: False,
         ensure_model=lambda lang: type("C", (), {"model": "m"})(),
-        **kw,
+        **{"approve_screen": lambda: (True, "approved"), "screen_approved": lambda: False, **kw},
     )
 
 
@@ -269,3 +269,17 @@ def test_set_permission_off(tmp_path):
 
 def test_no_real_commands_run_by_default_ctx_is_injectable():
     assert os.environ is not None and Ctx(runner=Fake()).runner is not None
+
+
+def test_screen_capture_asks_once_at_setup(tmp_path):
+    from swoopr.setup.capabilities import ScreenCapture
+
+    asked = []
+    ctx = mkctx(tmp_path, approve_screen=lambda: asked.append(1) or (True, "approved"))
+    r = ScreenCapture().user_step(ctx, "enable", None)
+    assert r.ok and asked == [1]
+    ctx2 = mkctx(tmp_path, approve_screen=lambda: asked.append(2) or (True, ""),
+                 screen_approved=lambda: True)
+    assert ScreenCapture().user_step(ctx2, "enable", None).ok and asked == [1]
+    denied = mkctx(tmp_path, approve_screen=lambda: (False, "denied or cancelled"))
+    assert ScreenCapture().user_step(denied, "enable", None).state == "ask_later"
