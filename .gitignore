@@ -13,7 +13,11 @@ spike/
 !spike/RESULTS.md
 .env
 
-# Private (owner-only, never public)
+# Agent-only files (instructions, progress tracker, build logs, research): never in git.
+# docs/ holds the human documentation and IS tracked.
 CLAUDE.md
-docs/
+AGENTS.md
+STATUS.md
+agent-docs/
+.claude/
 .venv/

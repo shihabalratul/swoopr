@@ -70,7 +70,7 @@ swoopr bench                                          # measure speed on your ma
 swoopr mcp install claude      # or: codex | opencode | cursor | gemini   (add --print to just show the config)
 ```
 
-The MCP server exposes 8 tools: `observe`, `act`, `find`, `screenshot`, `windows`, `do_task`, `replay`, `doctor`.
+The MCP server exposes 9 tools: `observe`, `act`, `find`, `screenshot`, `windows`, `mark`, `do_task`, `replay`, `doctor`. See [docs/mcp.md](docs/mcp.md).
 
 ## How it works
 
@@ -80,6 +80,11 @@ voice/text → planner (several steps per call, streamed)
            → verify each step against the accessibility tree (no model call)
            → remember successful tasks and replay them next time
 ```
+
+## Documentation
+
+See [docs/](docs/README.md): how it works, configuration, desktop support, the on-screen layer and
+the MCP server.
 
 ## License
 

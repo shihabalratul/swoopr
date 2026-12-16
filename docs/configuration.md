@@ -1,0 +1,39 @@
+# Configuration
+
+Swoopr reads settings from `~/.config/swoopr/.env`, or from a `.env` file in the working
+directory. `.env.example` in the repository lists every key.
+
+## Models
+
+Swoopr works with any OpenAI-compatible API: OpenRouter, OpenAI, Groq, Together, DeepSeek,
+Ollama, LM Studio, vLLM and others.
+
+| Setting | Meaning |
+|---|---|
+| `SWOOPR_BASE_URL` | API endpoint, e.g. `https://openrouter.ai/api/v1` or `http://localhost:11434/v1` |
+| `SWOOPR_API_KEY` | API key (or a provider key such as `OPENROUTER_API_KEY`) |
+| `SWOOPR_PLANNER_MODEL` | Plans the steps. A fast model works best |
+| `SWOOPR_EXECUTOR_MODEL` | Small, fast model that picks between similar elements |
+| `SWOOPR_VISION_MODEL` | Model that accepts images, used for apps without an accessibility tree. Unset = the planner model |
+| `SWOOPR_VISION_BASE_URL`, `SWOOPR_VISION_API_KEY` | Optional separate endpoint for the vision model |
+| `SWOOPR_REASONING` | Hidden "thinking" tokens: `off` (default, fastest), `low`, `medium`, `high` |
+
+## Screen, input and overlay
+
+| Setting | Values | Default |
+|---|---|---|
+| `SWOOPR_CAPTURE` | `auto`, `screencast` (silent stream, Wayland), `portal` (one screenshot at a time) | `auto` |
+| `SWOOPR_POINTER` | `auto` (Swoopr's own virtual pointer), `cul` | `auto` |
+| `SWOOPR_KEYBOARD` | `auto` (Swoopr's own virtual keyboard, US layout), `cul` | `auto` |
+| `SWOOPR_OVERLAY` | `1` shows the Horizon strip and marks, `0` turns them off | `1` |
+| `SWOOPR_CONFIG_DIR` | Where settings and the screen-share approval are stored | `~/.config/swoopr` |
+
+## Settings from the command line
+
+```bash
+swoopr settings                      # show settings and permissions
+swoopr settings set KEY VALUE        # change a setting
+swoopr settings permission ID on|off # turn a permission on or off
+swoopr setup                         # one-time setup with a single system prompt
+swoopr doctor                        # check everything and print fixes for your distro
+```
