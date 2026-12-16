@@ -68,8 +68,17 @@ class Microphone:
     def start(self) -> None:
         if self._stream is not None:
             return
-        import sounddevice as sd
+        try:
+            import sounddevice as sd
 
+            sd.query_devices(kind="input")
+        except (ImportError, OSError) as e:  # no PortAudio (e.g. minimal container)
+            cmd = pipewire_command()
+            if cmd is None:
+                raise OSError(f"no microphone backend: {e}") from e
+            self._stream = _ProcessStream(cmd, self._callback)
+            self._stream.start()
+            return
         self._stream = sd.InputStream(
             samplerate=SAMPLE_RATE,
             channels=1,
@@ -93,6 +102,60 @@ class Microphone:
             if c is None:
                 return
             yield c
+
+
+def pipewire_command() -> list[str] | None:
+    """Record 16 kHz mono float32 to stdout with the desktop's own recorder (no PortAudio).
+    Inside a distrobox/toolbox container the host's recorder is used."""
+    import shutil
+
+    base = ["--rate", str(SAMPLE_RATE), "--channels", "1", "--format", "f32", "-"]
+    if shutil.which("pw-record"):
+        return ["pw-record", *base]
+    if shutil.which("distrobox-host-exec"):
+        return ["distrobox-host-exec", "pw-record", *base]
+    return None
+
+
+class _ProcessStream:
+    """Reads raw float32 frames from a recorder process and hands CHUNK blocks to ``callback``
+    (same shape as the PortAudio callback)."""
+
+    def __init__(self, cmd: list[str], callback) -> None:
+        self.cmd, self.callback = cmd, callback
+        self.proc = None
+        self.thread = None
+
+    def start(self) -> None:
+        import subprocess
+        import threading
+
+        self.proc = subprocess.Popen(self.cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL)
+        self.thread = threading.Thread(target=self._pump, name="swoopr-mic", daemon=True)
+        self.thread.start()
+
+    def _pump(self) -> None:
+        import numpy as np
+
+        n = CHUNK * 4
+        out = self.proc.stdout
+        while True:
+            buf = out.read(n)
+            if not buf or len(buf) < n:
+                return
+            self.callback(np.frombuffer(buf, dtype=np.float32).reshape(-1, 1), CHUNK, None, None)
+
+    def stop(self) -> None:
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=2)
+            except Exception:  # noqa: BLE001
+                self.proc.kill()
+
+    def close(self) -> None:
+        pass
 
 
 def resample_16k(x, sr: int):

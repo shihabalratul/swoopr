@@ -5,6 +5,7 @@ clicking, typing, filling in forms, pointing things out on screen.
 
 | Page | What it covers |
 |---|---|
+| [Using the app](using-the-app.md) | Press the shortcut or click the lip, then speak |
 | [How it works](how-it-works.md) | The pipeline from your words to actions on screen, and why it is fast |
 | [Configuration](configuration.md) | Models, API keys and every `SWOOPR_*` setting |
 | [Desktop support](desktop-support.md) | What works on GNOME, KDE, wlroots and X11, and the permissions Swoopr asks for |
