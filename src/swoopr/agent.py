@@ -255,18 +255,22 @@ class Agent:
         overview really has focus (GNOME Shell's "Main stage"), so no keys reach an app."""
         if os.environ.get("XDG_CURRENT_DESKTOP", "").lower().find("gnome") < 0:
             return False
+        loop = asyncio.get_running_loop()
         try:
             await self.desktop.key("super")
-            for _ in range(10):
+            deadline = loop.time() + 3.0  # the overview animates; GNOME may be busy
+            while (await self._focused_title() or "") != "Main stage":
+                if loop.time() > deadline:
+                    with contextlib.suppress(Exception):
+                        if (await self._focused_title() or "") in ("", "Main stage"):
+                            await self.desktop.key("Escape")  # never leave it open
+                    return False  # overview not confirmed: type nothing
                 await asyncio.sleep(0.1)
-                if (await self._focused_title() or "") == "Main stage":
-                    break
-            else:
-                return False  # overview did not open: type nothing
             await self.desktop.type(name.split(" - ")[0][:40])
             await asyncio.sleep(0.45)
             await self.desktop.key("Return")
-            for _ in range(20):
+            deadline = loop.time() + 3.0
+            while loop.time() < deadline:
                 await asyncio.sleep(0.1)
                 if await self._target_focused():
                     return True
