@@ -178,9 +178,18 @@ class Agent:
 
     async def _snapshot(self) -> Snapshot:
         """All agent/executor/verifier snapshots go through here (one shared window target)."""
-        if self.target_window:
-            return await self.desktop.snapshot(window=self.target_window)
-        return await self.desktop.snapshot()
+        try:
+            if self.target_window:
+                return await self.desktop.snapshot(window=self.target_window)
+            return await self.desktop.snapshot()
+        except Exception as e:  # noqa: BLE001
+            if not self.vision:
+                raise
+            # No readable accessibility tree (a11y off, app without a11y): plan from pixels.
+            if not getattr(self, "_tree_warned", False):
+                self._tree_warned = True
+                await self._emit("no_tree", detail=f"{type(e).__name__}: {str(e)[:160]}")
+            return Snapshot(id="no-tree", app=None, window=self.target_window)
 
     async def _resolve_target(self, goal: str) -> None:
         """Explicit window wins; else a quoted title/app name from the goal."""

@@ -250,3 +250,20 @@ def test_vision_config_role(monkeypatch):
     assert ModelConfig.from_env("vision").model == "vlm/x"
 
 
+
+
+async def test_unreadable_tree_falls_back_to_vision(tmp_path):
+    """Accessibility off / app without a11y: snapshot raises -> plan from pixels, not abort."""
+    srv = FakeServer()
+    srv.stream_scripts = [[line(id=1, do="click", x=10, y=10)], [line(done=True, say="ok")]]
+
+    class NoTree(FakeDesk):
+        async def snapshot(self, *a, **k):
+            raise RuntimeError("AT-SPI tree extraction failed: accessibility is disabled")
+
+    d = NoTree([], window="X", app="x")
+    d.shot = Image(b"\xff\xd8", 100, 100)
+    events = []
+    res = await make_agent(tmp_path, srv, d, on_event=events.append).run("press the thing")
+    assert res.ok and ("click_xy", (10, 10), False, "left", 1) in d.calls
+    assert any(e["type"] == "no_tree" for e in events)
