@@ -123,6 +123,10 @@ class CulDesktop:
             self._ready.set()
 
     async def close(self) -> None:
+        kb = getattr(self, "_kbd", None)
+        if kb is not None:
+            self._kbd = None
+            kb.close()
         ptr = getattr(self, "_ptr", None)
         if ptr is not None:
             self._ptr = None
@@ -449,7 +453,45 @@ class CulDesktop:
         args = {"start_x": sx, "start_y": sy, "end_x": ex, "end_y": ey}
         return await self._act("drag", args, element=None, observe=observe)
 
+    async def _own_keyboard(self):
+        """Swoopr's uinput keyboard (works without compositor extensions); None -> CUL."""
+        if os.environ.get("SWOOPR_KEYBOARD", "auto").lower() == "cul":
+            return None
+        if getattr(self, "_kbd_failed", False):
+            return None
+        kb = getattr(self, "_kbd", None)
+        if kb is not None:
+            return kb
+        from swoopr.desktop.uinput_keyboard import KeyboardError, UinputKeyboard, layout_ok
+
+        if not await asyncio.to_thread(layout_ok):
+            self._kbd_failed = True
+            return None
+        try:
+            self._kbd = await asyncio.to_thread(UinputKeyboard)
+        except KeyboardError:
+            self._kbd_failed = True
+            self._kbd = None
+        return self._kbd
+
+    async def _kbd_do(self, fn, *a) -> ActionResult | None:
+        from swoopr.desktop.uinput_keyboard import KeyboardError
+
+        t0 = time.perf_counter()
+        try:
+            await asyncio.to_thread(fn, *a)
+        except KeyboardError:
+            return None  # e.g. a character the US layout cannot type: let CUL try
+        except OSError as e:
+            return ActionResult(False, f"uinput keyboard: {e}", route="swoopr-uinput")
+        return ActionResult(True, "", route="swoopr-uinput",
+                            latency_ms=(time.perf_counter() - t0) * 1000)
+
     async def type(self, text: str, *, into: str | None = None, observe: bool = False) -> ActionResult:
+        if into is None and (kb := await self._own_keyboard()) is not None:
+            r = await self._kbd_do(kb.type_text, text)
+            if r is not None:
+                return r
         return await self._act("type_text", {"text": text}, element=into, observe=observe)
 
     async def set_value(self, target: str, value: str, *, observe: bool = False) -> ActionResult:
@@ -457,6 +499,10 @@ class CulDesktop:
         return r
 
     async def key(self, combo: str, *, observe: bool = False) -> ActionResult:
+        if (kb := await self._own_keyboard()) is not None:
+            r = await self._kbd_do(kb.press, combo)
+            if r is not None:
+                return r
         return await self._act("press_key", {"key": combo}, element=None, observe=observe)
 
     async def scroll(

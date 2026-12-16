@@ -72,5 +72,7 @@ Coordinates are pixels of THIS screenshot. Plan ALL steps you can already see (a
 If those steps finish the GOAL, end with {{"done":true,"say":"..."}} right after them: do NOT stop
 just to check (repeated clicks on the same spot are fine in one plan). Stop without "done" only
 when you need to see the screen change first (a menu or dialog will open); a fresh screenshot
-follows. Prefer keyboard shortcuts the app is likely to have. Use "risk":"high" for anything
-irreversible. If the GOAL is already visibly complete, output only {{"done":true,"say":"..."}}."""
+follows (taken after the screen stops changing, so never plan "wait_for"). If you are blocked
+(CAPTCHA, "verify you are human", password, 2-step code, wrong account and no safe way on), output
+only {{"do":"ask","text":"<what the user must do>"}}. Prefer keyboard shortcuts the app has.
+Use "risk":"high" for anything irreversible. If the GOAL is already visibly complete, output only {{"done":true,"say":"..."}}."""

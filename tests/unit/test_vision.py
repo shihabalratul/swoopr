@@ -166,6 +166,7 @@ def make_agent(tmp_path, srv, desk, **kw):
     kw.setdefault("replay", ReplayCache(tmp_path / "replay.json"))
     kw.setdefault("notes", AppNotes(tmp_path / "data"))
     kw.setdefault("vision_settle_ms", 0)
+    kw.setdefault("vision_settle_poll_ms", 0)
     return Agent(desk, llm, llm, **kw)
 
 
@@ -305,3 +306,28 @@ async def test_straight_drag_with_missing_axis_is_completed():
     ex.pixel_mode = True
     r = await ex.run_step(Step(id=1, do="drag", x=10, y=50, x2=90))
     assert r.ok and ("drag", (10, 50), (90, 50), False) in d.calls
+
+
+async def test_settled_frame_waits_locally_for_a_still_screen(tmp_path):
+    srv = FakeServer()
+    srv.stream_scripts = [[line(done=True, say="ok")]]
+    d = FakeDesk([], window="X", app="x")
+    frames = iter([b"a", b"b", b"c", b"c"])
+
+    async def screenshot(**k):
+        d.shots += 1
+        return Image(next(frames), 10, 10)
+
+    d.screenshot = screenshot
+    ag = make_agent(tmp_path, srv, d, vision_settle_poll_ms=1)
+    res = await ag.run("x")
+    assert res.ok and d.shots == 4 and len(srv.requests) == 1  # waited without model calls
+
+
+async def test_ask_step_stops_and_reports_needs_user(tmp_path):
+    srv = FakeServer()
+    srv.stream_scripts = [[line(id=1, do="ask", text="Please solve the CAPTCHA")]]
+    d = FakeDesk([], window="X", app="x")
+    d.shot = Image(b"s", 10, 10)
+    res = await make_agent(tmp_path, srv, d).run("x")
+    assert not res.ok and res.needs_user == "Please solve the CAPTCHA"

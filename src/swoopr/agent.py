@@ -108,6 +108,7 @@ class RunResult:
     usage: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
     recorded: bool = False
+    needs_user: str | None = None  # set when Swoopr stopped to hand over (CAPTCHA, password, ...)
 
 
 class Agent:
@@ -131,6 +132,7 @@ class Agent:
         vision: bool = True,
         max_vision_rounds: int = 12,
         vision_steps: int = 8,
+        vision_settle_poll_ms: float = 200,
         vision_settle_ms: int = 250,
     ):
         self.desktop = desktop
@@ -141,6 +143,7 @@ class Agent:
         self.executor_llm = executor_llm or planner_llm
         self.planner = Planner(planner_llm)
         self.vision_llm = vision_llm or planner_llm
+        self.vision_settle_poll_ms = vision_settle_poll_ms
         self.vision_planner = Planner(self.vision_llm, max_steps=vision_steps)
         self.vision_planner.vision_steps = vision_steps
         self.vision = vision
@@ -405,7 +408,7 @@ class Agent:
                 tm["vision_rounds"] = float(n)
                 t = time.perf_counter()
                 try:
-                    img = await self.desktop.screenshot(window_only=True)
+                    img = await self._settled_frame(res)
                 except NotImplementedError:
                     res.error = (
                         "this app exposes no accessibility tree; vision mode needs the "
@@ -450,6 +453,22 @@ class Agent:
         finally:
             ex.pixel_mode = False
             ex.frame = None
+
+    async def _settled_frame(self, res: RunResult, max_s: float = 3.0) -> Image:
+        """A frame taken once the screen stops changing (page loads, animations), checked
+        locally with ~50 ms frames instead of spending model calls on "wait"."""
+        if not self.vision_settle_poll_ms:
+            return await self.desktop.screenshot(window_only=True)
+        t0 = time.perf_counter()
+        prev = await self.desktop.screenshot(window_only=True)
+        while time.perf_counter() - t0 < max_s:
+            await asyncio.sleep(self.vision_settle_poll_ms / 1000)
+            cur = await self.desktop.screenshot(window_only=True)
+            if cur.data == prev.data:
+                return cur
+            prev = cur
+        await self._emit("vision_unsettled", waited_ms=round((time.perf_counter() - t0) * 1000))
+        return prev
 
     async def _screen_changed(self, before: Image, res: RunResult) -> bool:
         if self.vision_settle_ms:
@@ -527,6 +546,11 @@ class Agent:
                 await self._emit("step", result=r)
                 if step.do in {"say", "ask"} and r.ok:
                     await self._emit(step.do, text=step.text)
+                if step.do == "ask" and r.ok:
+                    # Needs the user (verification, password, ambiguity): stop, not ok.
+                    res.needs_user = step.text or "needs you"
+                    res.say = step.text
+                    return ("abort",)
                 if not r.ok:
                     if self._abort(r, res):
                         return ("abort",)
