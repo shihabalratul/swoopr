@@ -511,7 +511,17 @@ class CulDesktop:
             r = await self._kbd_do(kb.type_text, text)
             if r is not None:
                 return r
-        return await self._act("type_text", {"text": text}, element=into, observe=observe)
+        r = await self._act("type_text", {"text": text}, element=into, observe=observe)
+        if not r.ok and into is not None and (kb := await self._own_keyboard()) is not None:
+            # e.g. CUL's text path needs its GNOME Shell extension: do it like a person,
+            # click the field, then type with Swoopr's own keyboard.
+            c = await self._act("click", {"button": "left", "click_count": 1}, element=into,
+                                observe=False)
+            if c.ok:
+                k = await self._kbd_do(kb.type_text, text)
+                if k is not None:
+                    return k
+        return r
 
     async def set_value(self, target: str, value: str, *, observe: bool = False) -> ActionResult:
         r = await self._act("set_value", {"value": value}, element=target, observe=observe)
@@ -534,6 +544,11 @@ class CulDesktop:
             ptr := await self._own_pointer()
         ) is not None:
             return await self._ptr_do(ptr.scroll, int(at[0]), int(at[1]), dy * 5)
+        if at is None and target is None and (ptr := await self._own_pointer()) is not None:
+            # No point given: wheel where a person would, the middle of the screen.
+            sw, sh = (getattr(self, "_shot", None) or {}).get("screen") or (0, 0)
+            if sw and sh:
+                return await self._ptr_do(ptr.scroll, sw // 2, sh // 2, dy * 5)
         if at is not None and target is None:
             args["x"], args["y"] = int(at[0]), int(at[1])
             if relative:

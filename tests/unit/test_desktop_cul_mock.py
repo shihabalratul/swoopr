@@ -217,3 +217,29 @@ async def test_atspi_refuses_pixel_input():
     a = AtspiDesktop()
     for r in (await a.click((1, 2)), await a.click((1, 2), relative=True), await a.drag((1, 2), (3, 4))):
         assert not r.ok and r.detail == "pixel input needs the computer-use-linux backend"
+
+
+async def test_typing_into_a_field_falls_back_to_click_and_own_keyboard():
+    """CUL's text path can need a GNOME Shell extension; Swoopr then types like a person."""
+    from swoopr.desktop.cul import CulDesktop
+    from swoopr.types import ActionResult
+
+    d = CulDesktop("/nonexistent")
+    calls = []
+
+    async def act(tool, args, element=None, observe=False):
+        calls.append((tool, element))
+        if tool == "type_text":
+            return ActionResult(False, "GNOME Shell extension failed")
+        return ActionResult(True, "")
+
+    class Kb:
+        def type_text(self, text):
+            calls.append(("kbd", text))
+
+    async def own_kb():
+        return Kb()
+
+    d._act, d._own_keyboard = act, own_kb
+    r = await d.type("hello", into="e5")
+    assert r.ok and calls == [("type_text", "e5"), ("click", "e5"), ("kbd", "hello")]
