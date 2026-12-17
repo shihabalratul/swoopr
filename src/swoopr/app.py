@@ -243,13 +243,41 @@ async def is_for_swoopr(llm: Any, text: str, recent: list[str], state: str = "")
     return out.strip().upper().startswith("COMMAND")
 
 
+class RaceLLM:
+    """Asks several models the same tiny question at once and takes the first real answer:
+    a fast model's occasional slow reply (spikes of 1-2.6 s measured) no longer holds Swoopr up."""
+
+    def __init__(self, llms: list[Any]) -> None:
+        self.llms = [m for m in llms if m is not None]
+
+    async def complete(self, msgs: Any, max_tokens: int = 3, **kw: Any) -> str:
+        tasks = [asyncio.ensure_future(m.complete(msgs, max_tokens=max_tokens, **kw))
+                 for m in self.llms]
+        try:
+            for fut in asyncio.as_completed(tasks):
+                try:
+                    out = await fut
+                except Exception:  # noqa: BLE001 - another model may still answer
+                    continue
+                if out and out.strip():
+                    return out
+            raise RuntimeError("no model answered")
+        finally:
+            for t in tasks:
+                t.cancel()
+
+
 class SwooprApp:
     def __init__(self, agent: Any, voice: VoiceInput, overlay: Any,
                  decider: Any = None) -> None:
         self.agent = agent
         self.voice = voice
         self.overlay = overlay
-        self.decider = decider if decider is not None else getattr(agent, "executor_llm", None)
+        if decider is None:
+            fast = getattr(agent, "executor_llm", None)
+            steady = getattr(agent, "planner_llm", None)
+            decider = RaceLLM([fast, steady]) if fast and steady and fast is not steady else fast
+        self.decider = decider
         self.recent: list[str] = []
         self.history: list[str] = []
         self.queue: list[str] = []
