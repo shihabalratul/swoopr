@@ -463,6 +463,7 @@ class Agent:
         # 3. streamed plan
         res.route = "plan"
         rounds = 0
+        looked = False
         while True:
             t = time.perf_counter()
             snap = await self._snapshot()
@@ -485,6 +486,14 @@ class Agent:
                     failure = outcome[1]
                 await self._emit("route", route="vision", reason=kind)
                 await self._vision_loop(goal, snap, history, failure, res, force=True)
+                return
+            acted = [r for r in history if r.ok and r.step.do not in ("say", "mark", "ask")]
+            if kind == "done" and not acted and self.vision and not looked:
+                # "Done" without doing anything usually means the tree was another app's (the
+                # real one exposes none). Check the actual screen once before accepting it.
+                looked = True
+                await self._emit("route", route="vision", reason="done without acting")
+                await self._vision_loop(goal, snap, history, None, res, force=True)
                 return
             if kind == "done":
                 res.ok, res.say = True, outcome[1]

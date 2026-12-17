@@ -432,3 +432,19 @@ async def test_tree_planner_asking_the_user_first_looks_at_the_screen(tmp_path):
     d.screenshot = screenshot
     res = await make_agent(tmp_path, srv, d).run("press the + button")
     assert res.ok and res.needs_user is None and ("click_xy", (10, 10), False, "left", 1) in d.calls
+
+
+async def test_done_without_acting_is_checked_on_the_screen(tmp_path):
+    srv = FakeServer()
+    srv.stream_scripts = [[line(id=1, do="say", text="This is the Files window"),
+                           line(done=True, say="nothing to do")],
+                          [line(id=2, do="click", x=10, y=10), line(done=True, say="pressed")]]
+    d = FakeDesk([el(f"e{i}", "button", f"B{i}") for i in range(4)])
+
+    async def screenshot(**k):
+        d.shots += 1
+        return Image(b"after" if any(c[0] == "click_xy" for c in d.calls) else b"before", 100, 100)
+
+    d.screenshot = screenshot
+    res = await make_agent(tmp_path, srv, d).run("press the + button")
+    assert res.ok and res.say == "pressed"

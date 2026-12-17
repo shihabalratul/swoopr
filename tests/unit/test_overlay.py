@@ -150,7 +150,8 @@ async def test_agent_lip_goes_work_then_idle(tmp_path):
     llm = srv.llm(tmp_path)
     ov = RecOverlay()
     els = [el(f"e{i}", "button", f"B{i}") for i in range(4)]
-    ag = Agent(FakeDesk(els), llm, llm, replay=ReplayCache(tmp_path / "r.json"), overlay=ov)
+    ag = Agent(FakeDesk(els), llm, llm, replay=ReplayCache(tmp_path / "r.json"), overlay=ov,
+               vision=False)
     res = await ag.run("nothing to do")
     assert res.ok and [c for c in ov.calls if c[0] == "lip"] == [("lip", "work"), ("lip", "idle")]
 
