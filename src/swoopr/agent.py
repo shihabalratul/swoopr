@@ -87,6 +87,7 @@ def parse_scroll(goal: str) -> Step | None:
     """Universal scrolling/navigation needs no model: instant, and amounts mean something.
     Amounts are text lines (one wheel notch ~ 3 lines)."""
     g = _LEAD.sub("", goal.strip()).strip().rstrip(".!?").strip().lower()
+    g = re.sub(r"[\s,]+(please|now|thanks|thank you)$", "", g).strip()
     if g in _NAV:
         return Step(id=1, do="key", keys=_NAV[g])
     m = _SCROLL_RE.match(g)

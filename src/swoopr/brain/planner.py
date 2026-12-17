@@ -52,6 +52,8 @@ risk: "high" for send/delete/pay/submit/purchase/install or anything irreversibl
 RULES
 - Use only element ids shown in the screen tree, or ids stable across steps (ids are derived from role+name).
 - Prefer keyboard shortcuts and direct actions over many clicks. Never invent ids.
+- Window size (any app): maximize = shortcut super+Up, restore = super+Down; full screen = F11
+  only where the app supports it (browsers, players); if F11 changes nothing, maximize instead.
 - Never click unless the goal needs that click; to scroll, use scroll (no click first).
 - To open a website: {"do":"open","uri":"https://..."} (the user's default browser) unless the
   user names a browser; inside an open browser window: shortcut ctrl+l, type the address, Return.

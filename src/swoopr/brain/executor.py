@@ -588,6 +588,9 @@ class Executor:
         t["act"] = (time.perf_counter() - t2) * 1000
         if not res.ok:
             return self._fail(step, f"action failed: {res.detail}", "", t)
+        if step.target and snap is not None and (el := snap.get(step.target)) is not None:
+            res.detail = (f"{res.detail} [{el.role} actions={list(el.actions)[:3]} "
+                          f"route={res.route}]").strip()
 
         # ---- verify locally
         t3 = time.perf_counter()
@@ -600,6 +603,7 @@ class Executor:
         if post is not None:
             self.remember(post)
         if mm:
-            return StepResult(step=step, ok=False, detail=mm.reason, timings_ms=t, mismatch=mm)
+            return StepResult(step=step, ok=False, detail=f"{mm.reason} {res.detail}".strip(),
+                              timings_ms=t, mismatch=mm)
         self.last_ok_do = step.do
         return StepResult(step=step, ok=True, detail=res.detail, timings_ms=t)
