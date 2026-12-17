@@ -313,8 +313,26 @@ class SwooprApp:
                     ok = True
                 else:
                     td = time.perf_counter()
+                    spec = None
+                    if run is None or run.done():
+                        # Start planning now; actions wait at the gate until the decision.
+                        gate = asyncio.Event()
+                        self.agent.executor.gate = gate
+                        spec = asyncio.ensure_future(self._run(self.with_context(text)))
                     ok = await is_for_swoopr(self.decider, text, self.recent, self.state())
                     self.t_decide = (time.perf_counter() - td) * 1000
+                    if spec is not None:
+                        if ok:
+                            gate.set()
+                            self.recent.append(text)
+                            current, run = text, spec
+                            self.t_heard = time.perf_counter()
+                            print(f"[{stamp}] heard {text!r} (decide {self.t_decide:.0f} ms, "
+                                  "planned meanwhile) -> command", flush=True)
+                            continue
+                        spec.cancel()
+                        await asyncio.gather(spec, return_exceptions=True)
+                        self.agent.executor.gate = None
                 stt = getattr(getattr(self.voice, "listener", None), "last_final_latency_ms", None)
                 print(f"[{stamp}] heard {text!r} (speech->text {stt or 0:.0f} ms, decide "
                       f"{getattr(self, 't_decide', 0):.0f} ms) -> "
@@ -361,6 +379,9 @@ class SwooprApp:
                                 f"{'done' if res.ok else 'failed'}: {outcome}")
         finally:
             self.working = None
+            gate = getattr(self.agent.executor, "gate", None)
+            if gate is not None and gate.is_set():
+                self.agent.executor.gate = None
             if not self._cancel.is_set():
                 await self._lip("listen")
 
