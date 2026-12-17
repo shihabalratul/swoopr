@@ -120,6 +120,17 @@ def clean_transcript(text: str) -> str:
     return "" if _META.match(t) else t
 
 
+def echoes_hints(text: str, hints: list[str]) -> bool:
+    """True when a chat model returned the spelling hints it was given instead of what was said
+    ("Claude, Zutty, LM-Studio, ..."): a list of three or more items, nearly all of them hints."""
+    items = [i.strip(" .!?\"'").lower() for i in re.split(r"[,;\n]", text or "")]
+    items = [i for i in items if i]
+    if len(items) < 3 or not hints:
+        return False
+    known = {h.strip().lower() for h in hints}
+    return sum(i in known for i in items) >= 0.7 * len(items)
+
+
 class ChatAudioEngine(_HttpEngine):
     """Chat-completions with an ``input_audio`` part (OpenRouter audio models etc.)."""
 
@@ -176,7 +187,8 @@ class ChatAudioEngine(_HttpEngine):
         content = body["choices"][0]["message"].get("content") or ""
         if isinstance(content, list):  # some providers return parts
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
-        return clean_transcript(content)
+        text = clean_transcript(content)
+        return "" if echoes_hints(text, self.hints) else text
 
 
 class DeepgramEngine(SpeechEngine):

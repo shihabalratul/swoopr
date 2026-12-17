@@ -220,19 +220,18 @@ async def test_a_sentence_cut_by_a_pause_waits_for_the_rest():
     assert [g.split("\n")[0] for g in ag.goals] == ["open the courses page"]
 
 
-async def test_race_takes_the_first_real_answer():
-    from swoopr.app import RaceLLM
 
-    class M:
-        def __init__(self, out, delay):
-            self.out, self.delay = out, delay
+def test_decision_uses_the_planner_model():
+    """The small executor model was the least accurate judge of who is being spoken to."""
+    from swoopr.app import SwooprApp
 
-        async def complete(self, msgs, max_tokens=3):
-            await asyncio.sleep(self.delay)
-            if isinstance(self.out, Exception):
-                raise self.out
-            return self.out
+    ag = FakeAgent()
+    ag.planner_llm, ag.executor_llm = object(), object()
+    assert SwooprApp(ag, FakeVoice(None), FakeOverlay()).decider is ag.planner_llm
 
-    assert await RaceLLM([M("OTHER", 0.3), M("COMMAND", 0.01)]).complete([]) == "COMMAND"
-    assert await RaceLLM([M(RuntimeError("x"), 0), M("", 0), M("OTHER", 0.05)]).complete([]) \
-        == "OTHER"
+
+def test_addressee_prompt_separates_mentioned_from_addressed():
+    from swoopr.app import ADDRESSEE_PROMPT
+
+    p = ADDRESSEE_PROMPT
+    assert "MENTIONED" in p and "OTHER AI assistants" in p and "ABOUT Swoopr" in p

@@ -30,14 +30,35 @@ NAMED = re.compile(r"^\W*(?:hey\W+|ok(?:ay)?\W+)?(?:swoopr|swooper|super|swupper
                    re.I)
 ADDRESSEE_PROMPT = (
     "You filter a voice stream for Swoopr, an assistant that operates the user's computer "
-    "(apps, browser, files, windows). The microphone also hears the user talking to other "
-    "people, phone or video calls, and media. Decide if the LAST utterance is meant for Swoopr. "
-    "It IS for Swoopr when it asks for something to be done or checked on the computer, OR it "
-    "reacts to what Swoopr is doing or just did: corrections ('no, keep the description'), "
-    "complaints ('you didn't do anything'), follow-ups ('add more', 'keep going', 'now the "
-    "topics'), questions about its work ('is everything okay?'), or answers to Swoopr. "
-    "It is NOT for Swoopr when it is conversation with another person about something else, "
-    "narration, song lyrics or filler. Answer with exactly one word: COMMAND or OTHER."
+    "(apps, browser, files, windows). The microphone hears everything in the room: the user "
+    "talking to Swoopr, to people, to OTHER AI assistants (for example a chat app in voice "
+    "mode), the replies of those assistants, calls and media. Decide if the LAST utterance is "
+    "meant for Swoopr.\n\n"
+    "COMMAND (for Swoopr):\n"
+    "- Any request to do, open, type, send, click, scroll, check or show something on the "
+    "computer, even short ('open Disk Manager', 'third option', 'enter', 'go back') and even "
+    "if it repeats an earlier command (a retry).\n"
+    "- Asking Swoopr to pass words on: 'tell Claude he did a good job', 'ask him which model "
+    "he uses', 'write to Anna that I'm late'. The person or app is only MENTIONED; Swoopr is "
+    "the one asked.\n"
+    "- Reactions to what Swoopr is doing or just did: corrections ('no, inside StudyWise', "
+    "'no, don't scroll'), stopping ('stop it', 'let's stop'), complaints about that task ('it "
+    "doesn't work', 'why is it not working?'), follow-ups ('a little more', 'back again'), "
+    "answers to a question Swoopr asked.\n"
+    "- The rest of a command that was cut off (the earlier command ends mid-sentence).\n\n"
+    "OTHER (not for Swoopr):\n"
+    "- Speaking directly TO another assistant or a person ('Claude, great job', 'you did a "
+    "really good job actually', 'did you see my last messages?', 'do you know when it's "
+    "ready?').\n"
+    "- Talking ABOUT Swoopr or its design rather than giving it a task: how it should work, "
+    "what it gets wrong in general, ideas, costs ('it fails in multi-step tasks', 'it should "
+    "cache everything', 'the frames from the stream').\n"
+    "- What an assistant or a recording says: replies, status, offers, questions back ('I'll "
+    "look into that', 'still on it', 'noted', 'could you clarify?', 'welcome to the show', "
+    "tutorials).\n"
+    "- A bare list of names; 'okay', 'yeah', 'nice', 'let's go' and other filler on their "
+    "own; thinking aloud; lyrics.\n\n"
+    "Answer with exactly one word: COMMAND or OTHER."
 )
 KIND_PROMPT = (
     "Swoopr (a computer-operating assistant) is busy with a task. The user just said something "
@@ -247,30 +268,6 @@ async def is_for_swoopr(llm: Any, text: str, recent: list[str], state: str = "")
     return out.strip().upper().startswith("COMMAND")
 
 
-class RaceLLM:
-    """Asks several models the same tiny question at once and takes the first real answer:
-    a fast model's occasional slow reply (spikes of 1-2.6 s measured) no longer holds Swoopr up."""
-
-    def __init__(self, llms: list[Any]) -> None:
-        self.llms = [m for m in llms if m is not None]
-
-    async def complete(self, msgs: Any, max_tokens: int = 3, **kw: Any) -> str:
-        tasks = [asyncio.ensure_future(m.complete(msgs, max_tokens=max_tokens, **kw))
-                 for m in self.llms]
-        try:
-            for fut in asyncio.as_completed(tasks):
-                try:
-                    out = await fut
-                except Exception:  # noqa: BLE001 - another model may still answer
-                    continue
-                if out and out.strip():
-                    return out
-            raise RuntimeError("no model answered")
-        finally:
-            for t in tasks:
-                t.cancel()
-
-
 class SwooprApp:
     def __init__(self, agent: Any, voice: VoiceInput, overlay: Any,
                  decider: Any = None) -> None:
@@ -278,9 +275,11 @@ class SwooprApp:
         self.voice = voice
         self.overlay = overlay
         if decider is None:
-            fast = getattr(agent, "executor_llm", None)
-            steady = getattr(agent, "planner_llm", None)
-            decider = RaceLLM([fast, steady]) if fast and steady and fast is not steady else fast
+            # The planner model, not the small fast one: on 193 real utterances the small one
+            # (racing it, it answered first 62% of the time) was right 76%, the planner 97%
+            # with ADDRESSEE_PROMPT. Its own backup still covers a slow start, and when idle the
+            # plan already starts while it decides.
+            decider = getattr(agent, "planner_llm", None) or getattr(agent, "executor_llm", None)
         self.decider = decider
         self.recent: list[str] = []
         self.history: list[str] = []

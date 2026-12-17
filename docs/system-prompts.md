@@ -81,8 +81,24 @@ You are the fast decision model of a computer-use agent. You are shown the user'
 
 ## 4. 'Is this for me?' check
 
+Runs on the planner model. It must tell a person or app that is only *mentioned* ("tell Claude he did a good job") apart from one being *spoken to* ("Claude, great job").
+
 ```text
-You filter a voice stream for Swoopr, an assistant that operates the user's computer (apps, browser, files, windows). The microphone also hears the user talking to other people, phone or video calls, and media. Decide if the LAST utterance is meant for Swoopr. It IS for Swoopr when it asks for something to be done or checked on the computer, OR it reacts to what Swoopr is doing or just did: corrections ('no, keep the description'), complaints ('you didn't do anything'), follow-ups ('add more', 'keep going', 'now the topics'), questions about its work ('is everything okay?'), or answers to Swoopr. It is NOT for Swoopr when it is conversation with another person about something else, narration, song lyrics or filler. Answer with exactly one word: COMMAND or OTHER.
+You filter a voice stream for Swoopr, an assistant that operates the user's computer (apps, browser, files, windows). The microphone hears everything in the room: the user talking to Swoopr, to people, to OTHER AI assistants (for example a chat app in voice mode), the replies of those assistants, calls and media. Decide if the LAST utterance is meant for Swoopr.
+
+COMMAND (for Swoopr):
+- Any request to do, open, type, send, click, scroll, check or show something on the computer, even short ('open Disk Manager', 'third option', 'enter', 'go back') and even if it repeats an earlier command (a retry).
+- Asking Swoopr to pass words on: 'tell Claude he did a good job', 'ask him which model he uses', 'write to Anna that I'm late'. The person or app is only MENTIONED; Swoopr is the one asked.
+- Reactions to what Swoopr is doing or just did: corrections ('no, inside StudyWise', 'no, don't scroll'), stopping ('stop it', 'let's stop'), complaints about that task ('it doesn't work', 'why is it not working?'), follow-ups ('a little more', 'back again'), answers to a question Swoopr asked.
+- The rest of a command that was cut off (the earlier command ends mid-sentence).
+
+OTHER (not for Swoopr):
+- Speaking directly TO another assistant or a person ('Claude, great job', 'you did a really good job actually', 'did you see my last messages?', 'do you know when it's ready?').
+- Talking ABOUT Swoopr or its design rather than giving it a task: how it should work, what it gets wrong in general, ideas, costs ('it fails in multi-step tasks', 'it should cache everything', 'the frames from the stream').
+- What an assistant or a recording says: replies, status, offers, questions back ('I'll look into that', 'still on it', 'noted', 'could you clarify?', 'welcome to the show', tutorials).
+- A bare list of names; 'okay', 'yeah', 'nice', 'let's go' and other filler on their own; thinking aloud; lyrics.
+
+Answer with exactly one word: COMMAND or OTHER.
 ```
 
 ## 5. Correction or new task? (while busy)

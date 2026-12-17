@@ -230,3 +230,13 @@ def test_clean_transcript_drops_echoes_and_runaway_repetition():
     t = clean_transcript("Open GitHub, uh, uh, uh, uh, uh, uh, uh, uh")
     assert t == "Open GitHub, uh, uh, uh,"
     assert clean_transcript("no no no keep it") == "no no no keep it"
+
+
+def test_chat_stt_drops_echoed_name_hints():
+    from swoopr.voice.stt.cloud import echoes_hints
+
+    hints = ["Swoopr", "Claude", "Zutty", "LM-Studio", "StudyWise", "Zen Browser", "Files"]
+    assert echoes_hints("Claude, Zutty, LM-Studio, StudyWise, Zen Browser, Spotify.", hints)
+    assert not echoes_hints("Open Claude and tell it hi.", hints)
+    assert not echoes_hints("open Files, then Zen Browser", hints)  # two items: a real command
+    assert not echoes_hints("Claude, Zutty, StudyWise", [])

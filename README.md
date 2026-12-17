@@ -31,7 +31,7 @@ your screen, your voice, and your desktop doing what you said.
 |---|---|
 | 🐧 **Any distro, any desktop** | GNOME, KDE Plasma, Hyprland, Sway and other wlroots compositors, X11. Tested daily on Fedora + GNOME 50 (Wayland). |
 | 🔌 **Any model, your key** | OpenRouter, OpenAI, Anthropic via OpenRouter, Groq, Together, DeepSeek, **Ollama, LM Studio, vLLM** (fully local). Anything that speaks the OpenAI API. |
-| 🎙️ **Voice first, text too** | Press a shortcut and talk; it keeps listening and a small model ignores conversation that isn't for it. Typing works too. |
+| 🎙️ **Voice first, text too** | Press a shortcut and talk; it keeps listening and ignores what isn't for it: talk with people, or with another assistant. Typing works too. |
 | 👁️ **Works in any app** | Sees the screen and uses a real mouse and keyboard, like a person: click, drag, scroll slowly or fast, hover, hold keys, type, shortcuts. Works in browsers, chat apps, editors, games, anything. The accessibility tree, when an app has one, only helps it find things faster. |
 | ⚡ **Fast by design** | Text instead of screenshots where possible, several steps per model call, local checks after every step, re-plans only when something changes, and **replays tasks it has done before with no model call at all**. |
 | ✏️ **Shows you things** | "Where is the export button?" Swoopr circles it on your screen. Marks fade away and clicks pass through them. |
