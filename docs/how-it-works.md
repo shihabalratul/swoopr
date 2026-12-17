@@ -21,6 +21,11 @@ anything you can use yourself. Nothing is written for one particular app.
 - **What it does:** every action goes to the screen with Swoopr's own virtual mouse and keyboard.
   The accessibility tree only helps it find things; Swoopr never relies on it to act. If a step
   does not change the screen the way it should, Swoopr looks again and does it by hand.
+- **One look, then act:** the model gets the screen and the element list together in its first
+  call, so it can act right away instead of asking for a screenshot first.
+- **Another way at once:** risky steps come with a second way to do them. If the first way
+  changes nothing on screen, Swoopr switches to the second one immediately, without asking the
+  model again. If a whole plan changes nothing, the model is told so and tries something else.
 - **Switching windows:** Swoopr always knows which windows are open and switches to the one you
   name directly, instead of cycling through windows.
 
@@ -35,6 +40,9 @@ anything you can use yourself. Nothing is written for one particular app.
 - Simple commands (open an app or a website, scroll, go back) skip the model entirely and happen
   at once.
 - Swoopr remembers your last few requests, so "now send it" or "not that one" make sense.
+- If you pause mid-sentence ("go to the..."), Swoopr waits for the rest instead of acting on
+  half a sentence. A correction while it works ("no, the other one") changes the current task;
+  a new request ("also open my mail") waits until the current one is done.
 
 ## Remember and replay
 

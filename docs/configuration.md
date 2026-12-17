@@ -26,6 +26,7 @@ Ollama, LM Studio, vLLM and others.
 | `SWOOPR_POINTER` | `auto` (Swoopr's own virtual pointer), `cul` | `auto` |
 | `SWOOPR_KEYBOARD` | `auto` (Swoopr's own virtual keyboard, US layout), `cul` | `auto` |
 | `SWOOPR_OVERLAY` | `1` shows the Horizon strip and marks, `0` turns them off | `1` |
+| `SWOOPR_SEE_FIRST` | `1` shows the model the screen in its first call (fastest), `0` starts from the element list only | `1` |
 | `SWOOPR_CONFIG_DIR` | Where settings and the screen-share approval are stored | `~/.config/swoopr` |
 
 ## Settings from the command line
