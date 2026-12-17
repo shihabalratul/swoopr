@@ -221,6 +221,7 @@ class Agent:
         self.replay = replay if replay is not None else ReplayCache()
         self.overlay = overlay  # swoopr.ui.overlay.Overlay (Horizon lip + marks) or None
         self.executor.overlay = overlay
+        self.executor.focus_fn = self.focus_window
         if overlay is not None and hasattr(desktop, "overlay"):
             desktop.overlay = overlay  # captures hide Swoopr's own marks
         self.on_event = on_event
@@ -299,6 +300,26 @@ class Agent:
             return True
         title = str(w.get("title") or "")
         return not title or title == snap.window or snap.window in title or title in snap.window
+
+    async def focus_window(self, name: str) -> tuple[bool, str]:
+        """Bring an open window/app forward and make it the target for the rest of the run."""
+        if not name:
+            return False, "no window name"
+        prev, self.target_window = self.target_window, name
+        try:
+            r = await self.desktop.activate(name)
+            if await self._target_focused():
+                return True, f"focused ({r.detail})"
+            for wait in (0.45, 1.0):
+                ok, why = await self._focus_via_overview(name, wait)
+                if ok:
+                    return True, why
+            return False, why
+        finally:
+            if not await self._target_focused():
+                self.target_window = prev
+            elif hasattr(self.executor.desktop, "target"):
+                self.executor.desktop.target = name  # the focus guard follows the switch
 
     async def _focused(self) -> dict | None:
         try:

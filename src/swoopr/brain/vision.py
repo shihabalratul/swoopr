@@ -76,6 +76,7 @@ MORE INPUT (any app; x,y like click, or target): move / hover (duration_ms) / mo
 Keyboard works as usual: key / shortcut / type (type with no target goes to the focused widget).
 Never click unless the goal needs that click. To scroll (no click first):
 {{"id":N,"do":"scroll","x":..,"y":..,"text":"6"}} (text = lines, 3 per wheel notch, a little = 6).
+Switch to an open window: {{"id":N,"do":"focus","app":"Claude"}} (never alt+tab).
 Websites: {{"id":N,"do":"open","uri":"https://..."}} opens the user's default browser; never launch
 a different browser than the one the user named.
 Sliders: DRAG the handle (its current knob position) to the exact target point on the track

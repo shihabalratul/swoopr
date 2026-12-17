@@ -186,7 +186,8 @@ class Executor:
         # Vision mode: last screenshot shown to the planner; x/y steps are in its pixels.
         self.frame: Image | None = None
         self.overlay = None  # swoopr.ui.overlay.Overlay: on-screen marks (optional)
-        self.last_ok_do: str | None = None  # last successful action (focus hints for typing)
+        self.last_ok_do: str | None = None
+        self.focus_fn = None  # async (name) -> (ok, why): set by the Agent
         self.pixel_mode = False  # vision round: skip tree resolve/verify for untargeted steps
 
     # ------------------------------------------------------------------ helpers
@@ -475,6 +476,13 @@ class Executor:
 
     # ------------------------------------------------------------------ main entry
     async def run_step(self, step: Step, snap: Snapshot | None = None) -> StepResult:
+        if step.do == "focus":
+            fn = self.focus_fn
+            ok, why = (await fn(step.app or step.text or "")) if fn else (False, "no focus")
+            if not ok:
+                return self._fail(step, f"could not bring {step.app!r} to the front: {why}", "", {})
+            self.last_ok_do = "focus"
+            return StepResult(step=step, ok=True, detail=why)
         if step.do == "mark":
             return await self._run_mark(step, snap)
         if step.do in HUMAN_ACTIONS or (step.do == "click" and step.keys and step.x is not None):

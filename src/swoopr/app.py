@@ -217,6 +217,7 @@ class SwooprApp:
         self.overlay = overlay
         self.decider = decider if decider is not None else getattr(agent, "executor_llm", None)
         self.recent: list[str] = []
+        self.history: list[str] = []  # "user: ... -> done/failed: ..." for follow-ups
         self.last: tuple[str, bool, str, float] | None = None  # text, ok, outcome, when
         self.task: asyncio.Task | None = None
         self.working: str | None = None
@@ -226,6 +227,14 @@ class SwooprApp:
         agent.executor.confirm = self.confirm
         if overlay is not None:
             overlay.on_event = self._on_overlay_event
+
+    def with_context(self, text: str) -> str:
+        """The conversation so far, so follow-ups ("now send it", "why didn't you write it?")
+        refer to what came before."""
+        if not self.history:
+            return text
+        lines = "\n".join(f"- {h}" for h in self.history[-5:])
+        return f"{text}\n\n(Earlier in this conversation, newest last:\n{lines})"
 
     def state(self) -> str:
         """What Swoopr is doing / just did, for the "is this for me?" decision."""
@@ -307,7 +316,7 @@ class SwooprApp:
                       f" -> {'command' if ok else 'ignored'}", flush=True)
                 if not ok:
                     continue
-                goal = text
+                goal = self.with_context(text)
                 if run is not None and not run.done():
                     run.cancel()  # a correction / new instruction mid-task
                     await asyncio.gather(run, return_exceptions=True)
@@ -336,6 +345,9 @@ class SwooprApp:
             res = await self.agent.run(goal)
             print(f"  {'done' if res.ok else 'FAILED'}: {res.say or res.error or ''}", flush=True)
             self.last = (goal, res.ok, (res.say or res.error or "")[:120], time.monotonic())
+            outcome = (res.say or res.error or "")[:160]
+            self.history.append(f"user: {goal.split(chr(10))[0][:160]} -> "
+                                f"{'done' if res.ok else 'failed'}: {outcome}")
         finally:
             self.working = None
             if not self._cancel.is_set():

@@ -61,7 +61,9 @@ async def test_keeps_listening_and_only_commands_reach_the_agent():
     app = SwooprApp(ag, voice, ov, decider=dec)
     assert app.wake() == "listening"
     await app.task
-    assert ag.goals == ["open files", "minimize this window", "open the downloads folder"]
+    assert [g.split("\n")[0] for g in ag.goals] == [
+        "open files", "minimize this window", "open the downloads folder"]
+    assert "Earlier in this conversation" in ag.goals[1] and "open files" in ag.goals[1]
     assert "minimize" not in " ".join(dec.asked)  # "Swoopr, ..." skips the decision model
     assert ov.lips[0] == "listen" and ov.lips[-1] == "idle"
 

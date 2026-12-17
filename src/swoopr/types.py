@@ -142,6 +142,7 @@ Action = Literal[
     "drag",  # pixel drag (vision mode): x,y -> x2,y2
     "look",  # take a screenshot and re-plan from it (vision mode)
     "wait_for", "ask", "say",
+    "focus",  # bring an open window/app to the front (app = its name or title words)
     "mark",  # draw on screen to point something out to the user (target or x,y)
     # every other thing a person does with a mouse, touchpad and keyboard (see HUMAN_ACTIONS)
     "move", "hover", "mouse_down", "mouse_up", "middle_click", "triple_click", "long_press",

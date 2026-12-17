@@ -30,6 +30,7 @@ Example (2 lines): {"id":1,"do":"shortcut","keys":"ctrl+shift+n","expect":{"exis
 STEP: {"id":N,"do":ACTION,"target":"eXXXX","text":"...","keys":"...","app":"...","uri":"...",
 "pre":COND,"expect":COND,"risk":"low|medium|high"}  (omit unused fields)
 ACTIONS:
+  focus (app = name/title words of an OPEN window: switch to it; never alt+tab)
   launch (app = desktop-file id or name)   open (uri = URL or file path)   shortcut (keys)
   click / double_click / right_click (target)   type (text, optional target)   key (keys, e.g. "Return", "ctrl+l")
   scroll (target?, text = signed lines, positive = down)   set_value (target, text)
