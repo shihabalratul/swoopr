@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import inspect
 import os
+import re
 import time
 from collections.abc import Awaitable, Callable
 from difflib import SequenceMatcher
@@ -508,6 +509,30 @@ class Executor:
             why = r.detail if not r.ok else "nothing changed on screen"
         return r if not r.ok else self._fail(step, f"no way worked ({why})", "", {})
 
+    async def _open_window_for(self, app: str) -> str | None:
+        """Title of an open window that belongs to ``app`` (by app id or title words)."""
+        if not app:
+            return None
+        try:
+            ws = await self.desktop.windows()
+        except Exception:  # noqa: BLE001
+            return None
+        want = re.sub(r"[^a-z0-9]", "", app.lower())
+        try:
+            from swoopr.desktop.launch import resolve_app
+
+            info = await asyncio.to_thread(resolve_app, app) or {}
+        except Exception:  # noqa: BLE001
+            info = {}
+        keys = {want, re.sub(r"[^a-z0-9]", "", str(info.get("name") or "").lower()),
+                re.sub(r"(\.desktop)$|[^a-z0-9]", "", str(info.get("id") or "").lower())} - {""}
+        for w in ws:
+            title = str(w.get("title") or "")
+            hay = re.sub(r"[^a-z0-9]", "", f"{w.get('app_id') or ''} {title}".lower())
+            if title and any(k and k in hay for k in keys):
+                return title
+        return None
+
     async def _frame(self):
         try:
             return await self.desktop.screenshot(window_only=False, max_width=320)
@@ -527,6 +552,15 @@ class Executor:
         return True
 
     async def _run_one(self, step: Step, snap: Snapshot | None = None) -> StepResult:
+        if step.do == "launch" and self.focus_fn is not None:
+            # Already open? A person switches to it instead of starting another copy (and
+            # single-instance apps would only raise their old window anyway).
+            name = await self._open_window_for(step.app or step.text or "")
+            if name:
+                ok, why = await self.focus_fn(name)
+                if ok:
+                    self.last_ok_do = "focus"
+                    return StepResult(step=step, ok=True, detail=f"already open: {why}")
         if step.do == "focus":
             fn = self.focus_fn
             ok, why = (await fn(step.app or step.text or "")) if fn else (False, "no focus")

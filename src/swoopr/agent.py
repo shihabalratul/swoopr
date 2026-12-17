@@ -543,7 +543,7 @@ class Agent:
 
         # 2. direct-action fast path
         if recipe is None:
-            step = parse_direct(goal)
+            step = parse_direct(goal.split("\n")[0])  # the user's words, not the context
             if step is not None:
                 await self._emit("route", route="direct")
                 r = await ex.run_step(step)

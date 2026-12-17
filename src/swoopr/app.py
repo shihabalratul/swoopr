@@ -122,6 +122,21 @@ class ScrollMotion:
                     return
 
 
+_STOP_ANY = re.compile(r"\b(stop|enough|pause|wait|hold on|halt)\b", re.I)
+_DANGLING = {"the", "a", "an", "to", "and", "or", "of", "in", "on", "at", "with", "for", "into",
+             "my", "your", "this", "that", "then", "but", "so", "from", "go", "open", "click"}
+
+
+def is_incomplete(text: str) -> bool:
+    """A sentence cut off by a pause ("Go to the", "open the", "and then..."): wait for the
+    rest instead of acting on half of it."""
+    t = text.strip()
+    if t.endswith(("...", "…")):
+        return True
+    words = re.findall(r"[\w']+", t.lower())
+    return bool(words) and t[-1:] not in ".!?" and words[-1] in _DANGLING and len(words) <= 12
+
+
 def motion_command(text: str) -> tuple[str, Any] | None:
     """Voice control of continuous scrolling, no model: ("start", (dir, speed, to_end)) /
     ("faster",) / ("slower",) / ("stop",) or None."""
@@ -237,7 +252,9 @@ class SwooprApp:
         self.decider = decider if decider is not None else getattr(agent, "executor_llm", None)
         self.recent: list[str] = []
         self.history: list[str] = []
-        self.queue: list[str] = []  # new tasks said while busy, run in order afterwards
+        self.queue: list[str] = []
+        self.said: list[str] = []  # the user's own words for the current task (+ corrections)
+        self._fragment: tuple[str, float] | None = None  # an unfinished sentence
         self.next_run: asyncio.Task | None = None
         self.active: asyncio.Task | None = None  # the task acting on screen right now
         self.last: tuple[str, bool, str, float] | None = None  # text, ok, outcome, when
@@ -334,8 +351,16 @@ class SwooprApp:
                 if self._answer is not None and not self._answer.done():
                     self._answer.set_result(text)  # a risky step is waiting for yes/no
                     continue
+                frag = self._fragment
+                self._fragment = None
+                if frag and time.monotonic() - frag[1] < 8.0:
+                    text = f"{frag[0]} {text}"  # the sentence continued after a pause
+                if is_incomplete(text):
+                    self._fragment = (text, time.monotonic())  # wait for the rest
+                    print(f"[{stamp}] heard {text!r} -> waiting for the rest", flush=True)
+                    continue
                 mc = motion_command(text)
-                if self.motion.active and (mc is None and _STOP_MOTION.match(text)):
+                if self.motion.active and mc is None and _STOP_ANY.search(text):
                     mc = ("stop", None)
                 if mc is not None:
                     print(f"[{stamp}] heard {text!r} -> scroll {mc[0]}", flush=True)
@@ -372,6 +397,7 @@ class SwooprApp:
                             gate.set()
                             self.recent.append(text)
                             current, run = text, spec
+                            self.said = [text]
                             self.t_heard = time.perf_counter()
                             print(f"[{stamp}] heard {text!r} (decide {self.t_decide:.0f} ms, "
                                   "planned meanwhile) -> command", flush=True)
@@ -388,18 +414,22 @@ class SwooprApp:
                 self.t_heard = time.perf_counter()
                 if not ok:
                     continue
-                goal = self.with_context(text)
+                said = [text]
                 if self.active is not None and not self.active.done():
                     run = self.active
-                    current = self.working or current
+                    current = " ".join(self.said) or current
                     if await task_kind(self.decider, text, current or "") == "new":
                         self.queue.append(text)  # done right after the current task
                         print(f"  queued ({len(self.queue)} waiting): {text!r}", flush=True)
                         continue
                     run.cancel()  # a correction of the current task
                     await asyncio.gather(run, return_exceptions=True)
-                    goal = f"Earlier request: {current}. The user now says: {text}"
-                    print(f"  interrupted -> {goal!r}", flush=True)
+                    said = [*self.said, text]  # flat: never "Earlier request: Earlier ..."
+                    print(f"  correction -> {said!r}", flush=True)
+                self.said = said
+                goal = self.with_context(said[0] if len(said) == 1 else
+                                         f"{said[0]} (then the user added: "
+                                         + "; ".join(said[1:]) + ")")
                 self.recent.append(text)
                 current = goal
                 run = asyncio.ensure_future(self._run(goal))

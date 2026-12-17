@@ -139,8 +139,8 @@ async def test_a_correction_mid_task_stops_it_and_continues_with_context():
     app.wake()
     await app.task
     assert ag.goals[0] == "update the description"
-    assert ag.goals[1].startswith("Earlier request: update the description")
-    assert "update the topics" in ag.goals[1]
+    assert ag.goals[1].startswith("update the description (then the user added: ")
+    assert "update the topics" in ag.goals[1] and "Earlier request" not in ag.goals[1]
 
 
 def test_scroll_motion_voice_commands():
@@ -205,3 +205,16 @@ async def test_new_task_while_busy_is_queued_not_interrupting():
     app.wake()
     await app.task
     assert ag.goals == ["open files", "open the music app"]  # both done, in order
+
+
+async def test_a_sentence_cut_by_a_pause_waits_for_the_rest():
+    class TimedVoice(FakeVoice):
+        async def listen_once(self, **kw):
+            await asyncio.sleep(0.05)
+            return self.texts.pop(0) if self.texts else "stop listening"
+
+    ag = FakeAgent()
+    app = SwooprApp(ag, TimedVoice("open the", "courses page"), FakeOverlay(), decider=Decider())
+    app.wake()
+    await app.task
+    assert [g.split("\n")[0] for g in ag.goals] == ["open the courses page"]

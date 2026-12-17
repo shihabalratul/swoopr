@@ -232,3 +232,24 @@ async def test_tree_click_without_native_action_needs_pixels_on_wayland():
     assert d.calls == [] or all(c[0] != "click" for c in d.calls)
     r = await ex.run_step(Step(id=2, do="click", target="b1"))
     assert r.ok  # a native action is safe
+
+
+async def test_launch_of_an_open_app_switches_to_its_window():
+    focused = []
+
+    class D(FakeDesk):
+        async def windows(self):
+            return [{"title": "StudyWise", "app_id": "studywise"}]
+
+        async def launch(self, app, **kw):
+            raise AssertionError("must not start a second copy")
+
+    ex = Executor(D([]), None)
+
+    async def focus(name):
+        focused.append(name)
+        return True, "focused"
+
+    ex.focus_fn = focus
+    r = await ex.run_step(Step(id=1, do="launch", app="StudyWise"))
+    assert r.ok and focused == ["StudyWise"]
