@@ -110,3 +110,35 @@ async def test_executor_maps_frame_pixels_for_human_steps():
     assert calls == [("hover", 200, 100, None), ("click", 20, 20, "ctrl"),
                      ("key_down", None, None, "shift")]
     assert not (await ex.run_step(Step(id=4, do="long_press"))).ok  # needs a point
+
+
+async def test_step_that_changes_nothing_switches_to_its_other_way_at_once(monkeypatch):
+    import swoopr.brain.executor as exm
+
+    async def no_sleep(_):
+        pass
+
+    monkeypatch.setattr(exm.asyncio, "sleep", no_sleep)
+    state = {"big": False}
+    did = []
+
+    class D(FakeDesk):
+        async def key(self, combo, observe=False):
+            did.append(("key", combo))  # this app ignores the shortcut
+            return ActionResult(True, "")
+
+        async def human(self, op, **kw):
+            did.append((op, kw["x"], kw["y"]))
+            state["big"] = True  # dragging the corner works
+            return ActionResult(True, "")
+
+        async def screenshot(self, **kw):
+            return Image(bytes([200 if state["big"] else 10]) * 4, 2, 2,
+                         thumb=bytes([200 if state["big"] else 10]) * 4)
+
+    ex = Executor(D([]), None)
+    ex.frame = Image(b"", 100, 100, coord_width=100, coord_height=100)
+    step = Step.model_validate({"id": 1, "do": "shortcut", "keys": "super+Up", "alt": [
+        {"do": "mouse_down", "x": 99, "y": 99}]})
+    r = await ex.run_step(step)
+    assert r.ok and did == [("key", "super+Up"), ("mouse_down", 99, 99)]

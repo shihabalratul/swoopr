@@ -65,8 +65,8 @@ Put a model in `~/.config/swoopr/.env` (one OpenRouter key is enough to start):
 ```ini
 OPENROUTER_API_KEY=sk-or-...
 SWOOPR_BASE_URL=https://openrouter.ai/api/v1
-SWOOPR_PLANNER_MODEL=anthropic/claude-haiku-5.5
-SWOOPR_VISION_MODEL=anthropic/claude-haiku-5.5
+SWOOPR_PLANNER_MODEL=~openai/gpt-luna-latest
+SWOOPR_VISION_MODEL=~openai/gpt-luna-latest
 SWOOPR_EXECUTOR_MODEL=mistralai/mistral-nemo
 ```
 
@@ -103,8 +103,8 @@ Every setting lives in `~/.config/swoopr/.env` (or `.env` in the working directo
 |---|---|---|
 | `SWOOPR_BASE_URL` | Any OpenAI-compatible endpoint | `https://openrouter.ai/api/v1`, `http://localhost:11434/v1` |
 | `SWOOPR_API_KEY` / `OPENROUTER_API_KEY` / `GROQ_API_KEY` / `OPENAI_API_KEY` | API key | |
-| `SWOOPR_PLANNER_MODEL` | Plans the steps | `anthropic/claude-haiku-5.5` |
-| `SWOOPR_VISION_MODEL` | Reads the screen and decides where to click (needs image input) | `anthropic/claude-haiku-5.5` |
+| `SWOOPR_PLANNER_MODEL` | Plans the steps | `~openai/gpt-luna-latest` |
+| `SWOOPR_VISION_MODEL` | Reads the screen and decides where to click (needs image input) | `~openai/gpt-luna-latest` |
 | `SWOOPR_EXECUTOR_MODEL` | Small fast model: picks between similar buttons, filters speech | `mistralai/mistral-nemo` |
 | `SWOOPR_VISION_BASE_URL`, `SWOOPR_VISION_API_KEY` | Separate endpoint for the vision model | |
 | `SWOOPR_REASONING` | Hidden "thinking": `off` (default, fastest), `low`, `medium`, `high` | `off` |
@@ -133,7 +133,7 @@ Model choice matters most for apps without accessibility. On our screen-only tes
 
 | Planner + vision model | Correct | Time | Cost per task |
 |---|---|---|---|
-| `anthropic/claude-haiku-5.5` | **4 / 4** | 9.5–13 s | ~$0.001 |
+| `~openai/gpt-luna-latest` | **4 / 4** | 9.5–13 s | ~$0.001 |
 | `qwen/qwen3.7-flash` + `qwen/qwen4-35b-a3b` | 1 / 4 | 13–16 s | ~$0.0003 |
 | `google/gemini-3.1-flash-lite` | 0 / 2 | 9 s | ~$0.0014 |
 

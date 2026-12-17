@@ -74,6 +74,9 @@ MORE INPUT (any app; x,y like click, or target): move / hover (duration_ms) / mo
   swipe (text = up|down|left|right|back|forward) / key_down / key_up / hold_key (keys,
   duration_ms). click with keys = modifier click ("keys":"ctrl"). speed: slow|normal|fast.
 Keyboard works as usual: key / shortcut / type (type with no target goes to the focused widget).
+- Give a risky step another way to do it in "alt" (tried at once if the first way changes
+  nothing): {{"do":"shortcut","keys":"super+Up","alt":[{{"do":"double_click","x":..,"y":..}}]}}.
+  Prefer the alternative that uses the mouse like a person (click, drag a corner, scroll).
 Never click unless the goal needs that click. To scroll (no click first):
 {{"id":N,"do":"scroll","x":..,"y":..,"text":"6"}} (text = lines, 3 per wheel notch, a little = 6).
 Switch to an open window: {{"id":N,"do":"focus","app":"Claude"}} (never alt+tab).

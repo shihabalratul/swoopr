@@ -9,7 +9,7 @@ import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # --------------------------------------------------------------------------- desktop
 
@@ -189,6 +189,18 @@ class Step(BaseModel):
     pre: Cond | None = None
     expect: Cond | None = None
     risk: Literal["low", "medium", "high"] = "low"
+    # Another way to reach the same result, tried at once (no model call) when this step fails
+    # or visibly changes nothing: e.g. shortcut super+Up, alt = drag the window corner.
+    alt: list[Step] | None = None
+
+    @field_validator("alt", mode="before")
+    @classmethod
+    def _alt_ids(cls, v):  # alternatives need no id of their own
+        if isinstance(v, dict):
+            v = [v]
+        if isinstance(v, list):
+            return [{"id": 0, **a} if isinstance(a, dict) else a for a in v]
+        return v
 
 
 class Done(BaseModel):

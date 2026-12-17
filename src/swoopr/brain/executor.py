@@ -487,8 +487,46 @@ class Executor:
 
     # ------------------------------------------------------------------ main entry
     async def run_step(self, step: Step, snap: Snapshot | None = None) -> StepResult:
+        """Run a step; when it fails or changes nothing on screen, switch at once to the
+        planned other ways (``alt``) of doing the same thing, like a person would."""
         if self.gate is not None:  # planned ahead while "is this for me?" was still deciding
             await self.gate.wait()
+        if not step.alt or step.do in {"say", "ask", "mark", "wait_for"}:
+            return await self._run_one(step, snap)
+        before = await self._frame()
+        r = await self._run_one(step, snap)
+        if r.ok and not await self._unchanged(before):
+            return r
+        why = r.detail if not r.ok else "nothing changed on screen"
+        for alt in step.alt:
+            alt = alt.model_copy(update={"id": step.id, "alt": None})
+            print(f"  step {step.id}: {step.do} -> {why}; other way: {alt.do}", flush=True)
+            before = await self._frame()
+            r = await self._run_one(alt, None)
+            if r.ok and not await self._unchanged(before):
+                return r
+            why = r.detail if not r.ok else "nothing changed on screen"
+        return r if not r.ok else self._fail(step, f"no way worked ({why})", "", {})
+
+    async def _frame(self):
+        try:
+            return await self.desktop.screenshot(window_only=False, max_width=320)
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def _unchanged(self, before, settle_s: float = 0.6) -> bool:
+        """True when the screen still looks the same ``settle_s`` after an action."""
+        if before is None:
+            return False
+        t0 = time.perf_counter()
+        while time.perf_counter() - t0 < settle_s:
+            await asyncio.sleep(0.12)
+            now = await self._frame()
+            if now is not None and now.differs(before):
+                return False
+        return True
+
+    async def _run_one(self, step: Step, snap: Snapshot | None = None) -> StepResult:
         if step.do == "focus":
             fn = self.focus_fn
             ok, why = (await fn(step.app or step.text or "")) if fn else (False, "no focus")
