@@ -41,6 +41,92 @@ ADDRESSEE_PROMPT = (
 )
 
 
+_MOTION_START = re.compile(
+    r"\b(?:(keep|continue|start)\s+)?scroll(?:ing)?\s*(down|up)?\b(.*)", re.I)
+_CONT = re.compile(r"\b(slow(?:ly)?|keep|continu|until|all the way|through|all (?:the )?"
+                   r"sections|to the (?:end|bottom|top)|fast(?:er)?|quick(?:ly)?)", re.I)
+_STOP_MOTION = re.compile(r"^\W*(?:ok(?:ay)?\W+)?(stop|pause|wait|hold on|enough|that'?s "
+                          r"(?:good|enough)|there)\b", re.I)
+_FASTER = re.compile(r"\b(faster|speed (?:it )?up|quicker|more speed)\b", re.I)
+_SLOWER = re.compile(r"\b(slower|slow (?:it )?down|less fast)\b", re.I)
+
+
+class ScrollMotion:
+    """Continuous scrolling at a speed the user steers by voice: "scroll down slowly",
+    "faster", "slower", "stop", "go through all the sections" (stops when the page stops
+    moving). One wheel notch at a time at an even rhythm, so it never jumps."""
+
+    SPEEDS = {"slow": 2.0, "normal": 4.0, "fast": 9.0}  # notches per second
+
+    def __init__(self, desktop: Any) -> None:
+        self.desktop = desktop
+        self.task: asyncio.Task | None = None
+        self.rate = 4.0
+        self.direction = 1
+        self.to_end = False
+
+    @property
+    def active(self) -> bool:
+        return self.task is not None and not self.task.done()
+
+    def start(self, direction: int, speed: str = "normal", to_end: bool = False) -> None:
+        self.stop()
+        self.direction, self.rate, self.to_end = direction, self.SPEEDS[speed], to_end
+        self.task = asyncio.ensure_future(self._run())
+
+    def faster(self) -> None:
+        self.rate = min(self.rate * 1.6, 30.0)
+
+    def slower(self) -> None:
+        self.rate = max(self.rate / 1.6, 0.5)
+
+    def stop(self) -> None:
+        if self.active:
+            self.task.cancel()
+        self.task = None
+
+    async def _run(self) -> None:
+        last_frame, still, t_check = None, 0, time.monotonic()
+        loop_end = time.monotonic() + 600  # never runs away forever
+        while time.monotonic() < loop_end:
+            await self.desktop.scroll(None, 3 * self.direction)  # one notch
+            await asyncio.sleep(1.0 / self.rate)
+            if time.monotonic() - t_check >= 1.0:  # end of the page? (frame stopped moving)
+                t_check = time.monotonic()
+                try:
+                    frame = await self.desktop.screenshot(window_only=True, max_width=320)
+                except Exception:  # noqa: BLE001
+                    continue
+                still = still + 1 if last_frame is not None and not frame.differs(
+                    last_frame, tol=0.5) else 0
+                last_frame = frame
+                if still >= 2:
+                    print("  scroll: reached the end", flush=True)
+                    return
+
+
+def motion_command(text: str) -> tuple[str, Any] | None:
+    """Voice control of continuous scrolling, no model: ("start", (dir, speed, to_end)) /
+    ("faster",) / ("slower",) / ("stop",) or None."""
+    t = text.strip().lower()
+    if _FASTER.search(t):
+        return ("faster", None)
+    if _SLOWER.search(t) and "scroll" not in t:
+        return ("slower", None)
+    if re.search(r"\b(go|read|move)\s+through\s+(all\s+)?(the\s+)?(sections|page|"
+                 r"whole page)|all the way (down|to the bottom)", t):
+        return ("start", (1, "slow" if "slow" in t else "normal", True))
+    m = _MOTION_START.search(t)
+    if m and (m.group(1) or _CONT.search(m.group(3) or "") or _CONT.search(t[:m.start()])):
+        if re.search(r"\b(little|bit|slightly)\b", t) and not m.group(1):
+            return None  # "scroll down a little" stays a single step
+        direction = -1 if (m.group(2) or "").lower() == "up" or "to the top" in t else 1
+        speed = "slow" if "slow" in t else "fast" if re.search(r"\b(fast|quick)", t) else "normal"
+        to_end = bool(re.search(r"until|all the way|through|sections|to the (end|bottom|top)", t))
+        return ("start", (direction, speed, to_end))
+    return None
+
+
 def _is_nav(text: str) -> bool:
     from swoopr.agent import parse_scroll
 
@@ -134,6 +220,7 @@ class SwooprApp:
         self.last: tuple[str, bool, str, float] | None = None  # text, ok, outcome, when
         self.task: asyncio.Task | None = None
         self.working: str | None = None
+        self.motion = ScrollMotion(getattr(agent, "desktop", None))
         self._answer: asyncio.Future | None = None
         self._cancel = threading.Event()
         agent.executor.confirm = self.confirm
@@ -191,6 +278,20 @@ class SwooprApp:
                 if self._answer is not None and not self._answer.done():
                     self._answer.set_result(text)  # a risky step is waiting for yes/no
                     continue
+                mc = motion_command(text)
+                if self.motion.active and (mc is None and _STOP_MOTION.match(text)):
+                    mc = ("stop", None)
+                if mc is not None:
+                    print(f"[{stamp}] heard {text!r} -> scroll {mc[0]}", flush=True)
+                    if mc[0] == "start":
+                        self.motion.start(*mc[1])
+                    elif mc[0] == "stop":
+                        self.motion.stop()
+                    elif self.motion.active:
+                        getattr(self.motion, mc[0])()
+                    continue
+                if self.motion.active:
+                    self.motion.stop()  # any other command takes over
                 if STOP.match(text):
                     print(f"[{stamp}] heard {text!r} -> stop listening", flush=True)
                     break
@@ -226,6 +327,7 @@ class SwooprApp:
             if run is not None and not run.done():
                 run.cancel()
                 await asyncio.gather(run, return_exceptions=True)
+            self.motion.stop()
             await self._lip("idle")
 
     async def _run(self, goal: str) -> None:

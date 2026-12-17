@@ -139,3 +139,38 @@ async def test_a_correction_mid_task_stops_it_and_continues_with_context():
     assert ag.goals[0] == "update the description"
     assert ag.goals[1].startswith("Earlier request: update the description")
     assert "update the topics" in ag.goals[1]
+
+
+def test_scroll_motion_voice_commands():
+    from swoopr.app import motion_command
+
+    assert motion_command("scroll down slowly") == ("start", (1, "slow", False))
+    assert motion_command("go through all the sections") == ("start", (1, "normal", True))
+    assert motion_command("scroll up quickly")[1][:2] == (-1, "fast")
+    assert motion_command("faster") == ("faster", None)
+    assert motion_command("slow down") == ("slower", None)
+    assert motion_command("scroll down a little") is None  # a single step, not a motion
+
+
+async def test_scroll_motion_runs_until_stopped_and_speed_changes():
+    from swoopr.app import ScrollMotion
+    from swoopr.types import Image
+
+    class D:
+        notches = 0
+
+        async def scroll(self, target, dy, **k):
+            D.notches += 1
+
+        async def screenshot(self, **k):
+            return Image(bytes([D.notches % 255]), 1, 1)  # keeps changing: not the end
+
+    m = ScrollMotion(D())
+    m.start(1, "fast")
+    await asyncio.sleep(0.35)
+    m.faster()
+    assert m.active and D.notches >= 2 and m.rate > ScrollMotion.SPEEDS["fast"]
+    m.stop()
+    n = D.notches
+    await asyncio.sleep(0.2)
+    assert not m.active and D.notches == n
