@@ -31,10 +31,13 @@ NAMED = re.compile(r"^\W*(?:hey\W+|ok(?:ay)?\W+)?(?:swoopr|swooper|super|swupper
 ADDRESSEE_PROMPT = (
     "You filter a voice stream for Swoopr, an assistant that operates the user's computer "
     "(apps, browser, files, windows). The microphone also hears the user talking to other "
-    "people, phone or video calls, and media. Decide if the LAST utterance is the user telling "
-    "Swoopr to do something on the computer (or answering Swoopr). Conversation with others, "
-    "narration, questions to other people, filler and song lyrics are NOT commands. "
-    "Answer with exactly one word: COMMAND or OTHER."
+    "people, phone or video calls, and media. Decide if the LAST utterance is meant for Swoopr. "
+    "It IS for Swoopr when it asks for something to be done or checked on the computer, OR it "
+    "reacts to what Swoopr is doing or just did: corrections ('no, keep the description'), "
+    "complaints ('you didn't do anything'), follow-ups ('add more', 'keep going', 'now the "
+    "topics'), questions about its work ('is everything okay?'), or answers to Swoopr. "
+    "It is NOT for Swoopr when it is conversation with another person about something else, "
+    "narration, song lyrics or filler. Answer with exactly one word: COMMAND or OTHER."
 )
 
 
@@ -77,7 +80,8 @@ class VoiceInput:
             out[0] = text
             done.set()
 
-        lis = Listener(self.engine, on_speech_start=started.set, on_final=final)
+        # 0.4 s minimum: breathing, clicks and room noise are not commands
+        lis = Listener(self.engine, on_speech_start=started.set, on_final=final, min_speech_ms=400)
         mic = Microphone(self.device)
         mic.start()
         t0 = time.monotonic()
@@ -97,12 +101,14 @@ class VoiceInput:
         return out[0]
 
 
-async def is_for_swoopr(llm: Any, text: str, recent: list[str]) -> bool:
-    """Small decision model: is this utterance a command for Swoopr? When unsure: no."""
+async def is_for_swoopr(llm: Any, text: str, recent: list[str], state: str = "") -> bool:
+    """Small decision model: is this utterance for Swoopr? Errors -> no (never act blind)."""
     ctx = "\n".join(f"- {r}" for r in recent[-3:]) or "- (none)"
     msgs = [
         {"role": "system", "content": ADDRESSEE_PROMPT},
-        {"role": "user", "content": f"Earlier commands:\n{ctx}\n\nLAST utterance: {text!r}"},
+        {"role": "user", "content": f"Earlier commands to Swoopr:\n{ctx}\n"
+                                    f"Swoopr right now: {state or 'idle'}\n\n"
+                                    f"LAST utterance: {text!r}"},
     ]
     try:
         out = await asyncio.wait_for(llm.complete(msgs, max_tokens=3), 6.0)
@@ -119,11 +125,21 @@ class SwooprApp:
         self.overlay = overlay
         self.decider = decider if decider is not None else getattr(agent, "executor_llm", None)
         self.recent: list[str] = []
+        self.last: tuple[str, bool, str, float] | None = None  # text, ok, outcome, when
         self.task: asyncio.Task | None = None
         self._cancel = threading.Event()
         agent.executor.confirm = self.confirm
         if overlay is not None:
             overlay.on_event = self._on_overlay_event
+
+    def state(self) -> str:
+        """What Swoopr is doing / just did, for the "is this for me?" decision."""
+        if self.last is None:
+            return "idle, listening for a command"
+        text, ok, outcome, when = self.last
+        ago = int(time.monotonic() - when)
+        return (f"{ago} s ago finished {text!r}: {'done' if ok else 'FAILED'}"
+                f"{' - ' + outcome if outcome else ''}")
 
     async def _lip(self, state: str) -> None:
         if self.overlay is not None:
@@ -167,7 +183,7 @@ class SwooprApp:
                     text = text[named.end():].strip() or text
                     ok = bool(text)
                 else:
-                    ok = await is_for_swoopr(self.decider, text, self.recent)
+                    ok = await is_for_swoopr(self.decider, text, self.recent, self.state())
                 print(f"[{stamp}] heard {text!r} ({(time.perf_counter() - t0) * 1000:.0f} ms)"
                       f" -> {'command' if ok else 'ignored'}", flush=True)
                 if not ok:
@@ -176,6 +192,7 @@ class SwooprApp:
                 res = await self.agent.run(text)
                 print(f"  {'done' if res.ok else 'FAILED'}: {res.say or res.error or ''}",
                       flush=True)
+                self.last = (text, res.ok, (res.say or res.error or "")[:120], time.monotonic())
                 await self._lip("listen")
         except asyncio.CancelledError:
             pass

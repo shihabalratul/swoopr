@@ -97,7 +97,7 @@ def test_chat_audio_auto_language_and_error():
     e = ChatAudioEngine(
         "http://h/v1", "k", "m", "auto", client=httpx.Client(transport=httpx.MockTransport(handler))
     )
-    assert "language spoken" in e.build_payload(AUDIO)["messages"][0]["content"][0]["text"]
+    assert "spoken words" in e.build_payload(AUDIO)["messages"][0]["content"][0]["text"]
     with pytest.raises(RuntimeError, match="no audio support"):
         e.transcribe(AUDIO)
 
@@ -219,3 +219,14 @@ def test_import_swoopr_stays_light():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"
+
+
+def test_clean_transcript_drops_echoes_and_runaway_repetition():
+    from swoopr.voice.stt.cloud import clean_transcript
+
+    assert clean_transcript("The spoken language is: en.") == ""
+    assert clean_transcript("(silence)") == "" and clean_transcript("[no speech]") == ""
+    assert clean_transcript('"Open GitHub in Zen."') == "Open GitHub in Zen."
+    t = clean_transcript("Open GitHub, uh, uh, uh, uh, uh, uh, uh, uh")
+    assert t == "Open GitHub, uh, uh, uh,"
+    assert clean_transcript("no no no keep it") == "no no no keep it"

@@ -15,6 +15,7 @@ import base64
 import io
 import json
 import queue
+import re
 import threading
 import wave
 from typing import Any
@@ -94,6 +95,31 @@ class TranscriptionsEngine(_HttpEngine):
         return r.json().get("text", "")
 
 
+_META = re.compile(
+    r"^\W*(?:the spoken language is\b.*|transcri(?:pt|ption|be)\b.*:?\s*$|"
+    r"\(?\s*(?:silence|inaudible|no (?:clear )?(?:speech|audio)[^)]*)\s*\)?|\[.*\]|"
+    r"nothing\.?)\W*$",
+    re.I,
+)
+
+
+def clean_transcript(text: str) -> str:
+    """Drop what chat models say instead of a transcript (echoed instructions, "(silence)"),
+    and cut runaway repetition ("uh, uh, uh, ...") that they produce on noise."""
+    t = (text or "").strip().strip('"').strip()
+    if not t or _META.match(t):
+        return ""
+    words = t.split()
+    out: list[str] = []
+    run = 0
+    for w in words:
+        run = run + 1 if out and w.strip(",.!?").lower() == out[-1].strip(",.!?").lower() else 0
+        if run < 3:  # keep at most 3 identical words in a row
+            out.append(w)
+    t = " ".join(out)
+    return "" if _META.match(t) else t
+
+
 class ChatAudioEngine(_HttpEngine):
     """Chat-completions with an ``input_audio`` part (OpenRouter audio models etc.)."""
 
@@ -105,9 +131,12 @@ class ChatAudioEngine(_HttpEngine):
 
     def build_payload(self, audio) -> dict:
         if self.language.lower() in AUTO:
-            ask = "Transcribe this audio verbatim in the language spoken."
+            ask = ("Transcribe the speech in this audio exactly. Output only the spoken words. "
+                   "If there is no clear speech, output nothing.")
         else:
-            ask = f"Transcribe this audio verbatim. The spoken language is: {self.language}."
+            ask = ("Transcribe the speech in this audio exactly (language code "
+                   f"{self.language}). Output only the spoken words. "
+                   "If there is no clear speech, output nothing.")
         ask += " Reply with only the transcript text: no commentary, no translation, no quotes."
         return {
             "model": self.model,
@@ -143,7 +172,7 @@ class ChatAudioEngine(_HttpEngine):
         content = body["choices"][0]["message"].get("content") or ""
         if isinstance(content, list):  # some providers return parts
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
-        return content.strip().strip('"')
+        return clean_transcript(content)
 
 
 class DeepgramEngine(SpeechEngine):
