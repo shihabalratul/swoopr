@@ -49,6 +49,7 @@ class Usage:
     cost: float = 0.0  # USD; provider-reported (OpenRouter) or estimated from prices
     latency_ms: float = 0.0
     first_token_ms: float | None = None
+    cached_tokens: int = 0  # prompt tokens served from the provider's prompt cache
 
 
 class Ledger:
@@ -189,7 +190,10 @@ class LLM:
             cost = 0.0
             if self.prices:
                 cost = (pt * self.prices[0] + ct * self.prices[1]) / 1e6
-        u = Usage(kind, self.model, pt, ct, float(cost), (time.perf_counter() - t0) * 1000, ttft)
+        details = usage.get("prompt_tokens_details") or {}
+        cached = int(details.get("cached_tokens") or 0) if isinstance(details, dict) else 0
+        u = Usage(kind, self.model, pt, ct, float(cost), (time.perf_counter() - t0) * 1000, ttft,
+                  cached)
         self.ledger.add(u)
         return u
 
@@ -418,3 +422,99 @@ __all__ = [
     "Messages",
     "softmax_logprobs",
 ]
+
+
+class HedgedLLM:
+    """A model plus a backup that is asked only when the first is slow to start.
+
+    Provider latency comes in bursts (the same model measured 0.6 s and, minutes later, 7-15 s
+    to its first token). If no text has arrived after ``after_s``, the same request goes to the
+    backup too and whichever answers first is used; the other request is closed."""
+
+    def __init__(self, primary: LLM, backup: LLM, after_s: float = 1.2):
+        self.primary, self.backup, self.after_s = primary, backup, after_s
+        self.won: str = ""  # "primary" | "backup": who answered the last call
+
+    def __getattr__(self, name: str) -> Any:  # model, cfg, ledger, ... of the primary
+        return getattr(self.primary, name)
+
+    async def stream(self, messages: Messages, max_tokens: int = 1024, **kw: Any
+                     ) -> AsyncIterator[str]:
+        import asyncio
+
+        q: asyncio.Queue = asyncio.Queue()
+
+        async def pump(tag: str, llm: LLM) -> None:
+            try:
+                async for piece in llm.stream(messages, max_tokens, **kw):
+                    await q.put((tag, piece))
+                await q.put((tag, None))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 - the other one may still answer
+                await q.put((tag, e))
+
+        tasks = {"primary": asyncio.create_task(pump("primary", self.primary))}
+        winner: str | None = None
+        try:
+            while True:
+                timeout = self.after_s if "backup" not in tasks and winner is None else None
+                try:
+                    tag, piece = await asyncio.wait_for(q.get(), timeout)
+                except TimeoutError:
+                    tasks["backup"] = asyncio.create_task(pump("backup", self.backup))
+                    continue
+                if winner is None:
+                    if isinstance(piece, str):
+                        winner = self.won = tag
+                        for t, task in tasks.items():
+                            if t != tag:
+                                task.cancel()
+                    else:  # this one ended or failed before any text
+                        tasks.pop(tag).cancel()
+                        if tag == "primary" and "backup" not in tasks and not isinstance(
+                                piece, type(None)):
+                            tasks["backup"] = asyncio.create_task(pump("backup", self.backup))
+                            continue
+                        if not tasks:
+                            if isinstance(piece, Exception):
+                                raise piece
+                            return
+                        continue
+                if tag != winner:
+                    continue
+                if piece is None:
+                    return
+                if isinstance(piece, Exception):
+                    raise piece
+                yield piece
+        finally:
+            for task in tasks.values():
+                task.cancel()
+            await asyncio.gather(*tasks.values(), return_exceptions=True)
+
+    async def complete(self, messages: Messages, max_tokens: int = 256, **kw: Any) -> str:
+        import asyncio
+
+        first = asyncio.ensure_future(self.primary.complete(messages, max_tokens, **kw))
+        done, _ = await asyncio.wait({first}, timeout=self.after_s)
+        if done and not first.exception():
+            self.won = "primary"
+            return first.result()
+        second = asyncio.ensure_future(self.backup.complete(messages, max_tokens, **kw))
+        pending = {second} | ({first} if not done else set())
+        last: BaseException | None = first.exception() if done else None
+        try:
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for t in done:
+                    if t.exception() is None and t.result():
+                        self.won = "primary" if t is first else "backup"
+                        return t.result()
+                    last = t.exception() or last
+        finally:
+            for t in pending:
+                t.cancel()
+        if last is not None:
+            raise last
+        return ""

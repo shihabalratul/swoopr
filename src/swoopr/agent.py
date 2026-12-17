@@ -83,6 +83,19 @@ _NAV = {"go back": "alt+Left", "back": "alt+Left", "go forward": "alt+Right",
         "go to the bottom": "ctrl+End"}
 
 
+_JOINER = re.compile(r"\b(and|then|after(?:wards| that)?|also|plus)\b", re.I)
+
+SPLIT_PROMPT = (
+    "Split the user's request to a computer assistant into the parts a person would do one "
+    "after another. One part per line, in order, no numbering, no extra text. Make each part "
+    "self-contained: replace 'it'/'there'/'that' with what they mean (an app, a window, a "
+    "file), say which app or window it happens in, and keep the user's exact words for text to "
+    "type or send. Use the open windows and installed apps listed to name the right app (fix "
+    "misheard names: 'cloud' is probably 'Claude' when Claude is installed). If the request is "
+    "really one action, output it unchanged on one line."
+)
+
+
 def parse_scroll(goal: str) -> Step | None:
     """Universal scrolling/navigation needs no model: instant, and amounts mean something.
     Amounts are text lines (one wheel notch ~ 3 lines)."""
@@ -186,12 +199,13 @@ class Agent:
         vision: bool = True,
         max_vision_rounds: int = 12,
         vision_steps: int = 8,
-        vision_settle_poll_ms: float = 200,
-        vision_settle_ms: int = 250,
+        vision_settle_poll_ms: float = 80,
+        vision_settle_ms: int = 0,
         replay_tol: float = 3.0,
         see_first: bool = False,
         replay_poll_ms: float = 60,
         overlay: Any = None,
+        split: bool = False,
     ):
         self.desktop = desktop
         self.window = window  # explicit target (constructor); never overwritten
@@ -213,6 +227,8 @@ class Agent:
         self.replay_tol = replay_tol
         self.replay_poll_ms = replay_poll_ms  # replay settles faster: the steps are known
         self._last_frame: Image | None = None
+        self._apps_cache: tuple[float, list[str]] | None = None
+        self.split = split  # split "do X and then Y" into parts, each run on its own
         self.notes = notes if notes is not None else AppNotes()
         self.executor = Executor(
             desktop,
@@ -305,6 +321,28 @@ class Agent:
             return True
         title = str(w.get("title") or "")
         return not title or title == snap.window or snap.window in title or title in snap.window
+
+    async def _apps_note(self) -> list[str]:
+        """Which apps are installed (and what they are for), so a request can jump straight to
+        the right one: "a 3D design app" -> the one installed. Cached for a minute."""
+        now = time.monotonic()
+        if self._apps_cache is None or now - self._apps_cache[0] > 60:
+            try:
+                from swoopr.desktop.launch import list_desktop_apps
+
+                apps = await asyncio.to_thread(list_desktop_apps)
+            except Exception:  # noqa: BLE001
+                apps = []
+            names: dict[str, str] = {}
+            for a in apps:
+                n = str(a.get("name") or "").strip()
+                g = str(a.get("generic") or "").strip()
+                if n and n not in names:
+                    names[n] = f"{n} ({g})" if g and g.lower() != n.lower() else n
+            listed = ", ".join(names[k] for k in sorted(names, key=str.lower))
+            self._apps_cache = (now, [f"INSTALLED APPS (launch by name): {listed}"] if listed
+                                else [])
+        return self._apps_cache[1]
 
     async def _windows_note(self) -> list[str]:
         """What a person knows without looking: which windows are open and which is in front.
@@ -497,7 +535,7 @@ class Agent:
                              f"(the focused window is {await self._focused_title()!r})")
                 res.say = f"I couldn't switch to {self.target_window}. Please click it once."
             else:
-                await self._run(goal, res, t_start)
+                await self._run_parts(goal, res, t_start)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # LLM / desktop failures end the run, never crash the caller
@@ -525,6 +563,49 @@ class Agent:
         await self._lip("idle")
         await self._emit("finished", ok=res.ok, say=res.say, error=res.error, route=res.route)
         return res
+
+    async def _split(self, command: str) -> list[str]:
+        """A request with several parts, as self-contained parts in order ("open Claude and tell
+        it hi" -> "Open Claude", "In Claude, type hi and send it"). One part = no split."""
+        if not self.split or not _JOINER.search(command):
+            return [command]
+        apps = await self._apps_note()
+        wins = await self._windows_note()
+        msgs = [{"role": "system", "content": "\n".join([SPLIT_PROMPT, *apps])},
+                {"role": "user", "content": "\n".join(wins) + f"\n\nREQUEST: {command}"}]
+        try:
+            out = await asyncio.wait_for(self.planner_llm.complete(msgs, max_tokens=160), 5.0)
+        except Exception:  # noqa: BLE001 - no split: plan the whole request at once
+            return [command]
+        parts = [re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", ln).strip() for ln in out.splitlines()]
+        parts = [p for p in parts if p][:6]
+        return parts or [command]
+
+    async def _run_parts(self, goal: str, res: RunResult, t_start: float) -> None:
+        """Run each part of the request on its own, in order: a simple part ("open Claude")
+        takes the instant path, the next gets a plan of its own on the screen it left."""
+        command, _, context = goal.partition("\n")
+        parts = await self._split(command)
+        if len(parts) <= 1:
+            await self._run(goal, res, t_start)
+            return
+        await self._emit("split", parts=parts)
+        says = []
+        for i, part in enumerate(parts, 1):
+            sub = RunResult(ok=False)
+            sub.timings_ms = res.timings_ms
+            note = (f"(This is part {i} of {len(parts)} of the user's request {command!r}; "
+                    "the earlier parts are done.)")
+            await self._run("\n".join(x for x in (part, note, context) if x), sub, t_start)
+            res.steps += sub.steps
+            res.replans += sub.replans
+            res.route, res.needs_user = sub.route, sub.needs_user
+            if not sub.ok:
+                res.ok, res.error, res.say = False, sub.error, sub.say
+                return
+            if sub.say and sub.say != "Done.":
+                says.append(sub.say)
+        res.ok, res.say = True, says[-1] if says else "Done."
 
     async def _lip(self, state: str) -> None:
         if self.overlay is not None:
@@ -831,7 +912,7 @@ class Agent:
             ex.frame = None
 
     async def _settled_frame(
-        self, res: RunResult, max_s: float = 3.0, poll_ms: float | None = None
+        self, res: RunResult, max_s: float = 1.0, poll_ms: float | None = None
     ) -> Image:
         """A frame taken once the screen stops changing (page loads, animations), checked
         locally with ~50 ms frames instead of spending model calls on "wait"."""
@@ -895,6 +976,7 @@ class Agent:
         planner = self.vision_planner if vision else self.planner
         notes = self.notes.load(snap.app)
         notes = [*notes, *(await self._windows_note())]
+        stable = await self._apps_note()  # same every call: cached by the provider
         if not vision and self.overlay is not None and not bounds_are_screen(self.desktop):
             notes = [*notes, 'To show/mark something here, output {"do":"look"} first '
                      "(element positions are window-relative on this desktop)."]
@@ -902,7 +984,8 @@ class Agent:
         t_plan = time.perf_counter()
 
         async def produce() -> None:
-            gen = planner.plan(goal, snap, history, failure, image=image, notes=notes)
+            gen = planner.plan(goal, snap, history, failure, image=image, notes=notes,
+                               stable=stable)
             try:
                 async for item in gen:
                     await q.put(item)
@@ -1014,6 +1097,16 @@ def from_env(
     executor = LLM(ecfg) if ecfg.model and ecfg != pcfg else planner
     vcfg = ModelConfig.from_env("vision")  # needs a model that accepts image input
     vision = LLM(vcfg) if vcfg.model and vcfg != pcfg else planner
+    if os.environ.get("SWOOPR_BACKUP_MODEL"):
+        # Asked too when the main model is slow to start (provider latency comes in bursts).
+        from swoopr.brain.llm import HedgedLLM
+
+        bcfg = ModelConfig.from_env("backup")
+        after = float(os.environ.get("SWOOPR_BACKUP_AFTER_S", "1.2"))
+        backup = LLM(bcfg, ledger=planner.ledger)
+        same = vision is planner
+        planner = HedgedLLM(planner, backup, after)
+        vision = planner if same else HedgedLLM(vision, LLM(bcfg, ledger=vision.ledger), after)
     overlay = None
     if os.environ.get("SWOOPR_OVERLAY", "1") != "0" and (
         os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
@@ -1024,5 +1117,6 @@ def from_env(
     return Agent(
         desktop, planner, executor, confirm=confirm, on_event=on_event, window=window,
         vision_llm=vision, overlay=overlay,
+        split=os.environ.get("SWOOPR_SPLIT", "1") != "0",
         see_first=os.environ.get("SWOOPR_SEE_FIRST", "1") != "0",
     )

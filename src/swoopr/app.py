@@ -42,20 +42,24 @@ ADDRESSEE_PROMPT = (
 KIND_PROMPT = (
     "Swoopr (a computer-operating assistant) is busy with a task. The user just said something "
     "to it. Is it a CORRECTION of the current task (changes, stops or redirects it: 'no, keep "
-    "the description', 'not that one', 'stop') or a NEW task to do after it ('also open my "
-    "email', 'then play music')? Answer with exactly one word: CORRECTION or NEW."
+    "the description', 'not that one', 'stop'), a NEW task to do after it ('also open my "
+    "email', 'then play music'), or NONE: it changes nothing about the work (acknowledgements "
+    "like 'okay', 'yes', 'good', 'nice', thinking aloud, unfinished words). Answer with exactly "
+    "one word: CORRECTION, NEW or NONE."
 )
 
 
 async def task_kind(llm: Any, text: str, current: str) -> str:
-    """While busy: "correction" (interrupt and redo) or "new" (queue it). Errors -> correction."""
+    """While busy: "correction" (interrupt and redo), "new" (queue it) or "none" (let the work
+    go on: 'okay', 'yes'). Errors -> correction."""
     msgs = [{"role": "system", "content": KIND_PROMPT},
             {"role": "user", "content": f"Current task: {current!r}\nUser now says: {text!r}"}]
     try:
         out = await asyncio.wait_for(llm.complete(msgs, max_tokens=3), 6.0)
     except Exception:  # noqa: BLE001
         return "correction"
-    return "new" if out.strip().upper().startswith("NEW") else "correction"
+    word = out.strip().upper()
+    return "new" if word.startswith("NEW") else "none" if word.startswith("NONE") else "correction"
 
 
 _MOTION_START = re.compile(
@@ -446,7 +450,11 @@ class SwooprApp:
                 if self.active is not None and not self.active.done():
                     run = self.active
                     current = " ".join(self.said) or current
-                    if await task_kind(self.decider, text, current or "") == "new":
+                    kind = await task_kind(self.decider, text, current or "")
+                    if kind == "none":  # "okay", "yes": the work goes on untouched
+                        print(f"  (no change to the task): {text!r}", flush=True)
+                        continue
+                    if kind == "new":
                         self.queue.append(text)  # done right after the current task
                         print(f"  queued ({len(self.queue)} waiting): {text!r}", flush=True)
                         continue

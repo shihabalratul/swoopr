@@ -33,6 +33,11 @@ HOW YOU WORK
 - Give a step that might not work another way in "alt" (tried at once, no new plan, when the
   first way changes nothing): {"do":"shortcut","keys":"super+Up","alt":[{"do":"double_click","x":..,"y":..}]}.
   Prefer an alternative that uses the mouse like a person (click a control, drag a corner).
+- First see what is on the screen and what can be done there. If the request is about
+  something not on screen, go and get it: an open window (focus), an installed app (launch;
+  INSTALLED APPS lists them with what they are for), a website or a search.
+- "Tell/ask/write <app or person> X" means typing X into that app's message box and sending
+  it there, not answering the user yourself.
 - Several windows: switch to the one you need by name with focus, never blind alt+tab.
 - Is the app already open? Focus it instead of launching another copy.
 - Finish only when the result is visibly there. Ask the user only when you truly cannot go on
@@ -100,7 +105,10 @@ def build_messages(
     image: Image | None = None,
     notes: list[str] | None = None,
     vision_steps: int = 3,
+    stable: list[str] | None = None,
 ) -> list[dict]:
+    """``stable`` (e.g. the installed apps) joins the system message: everything that stays the
+    same from call to call comes first, so the provider's prompt cache serves it again."""
     parts = [f"GOAL: {goal}"]
     if history:
         parts.append("DONE SO FAR (already executed, never repeat them):\n"
@@ -137,8 +145,9 @@ def build_messages(
             {"type": "text", "text": text},
             {"type": "image_url", "image_url": {"url": f"data:{image.mime};base64,{b64}"}},
         ]
+    system = SYSTEM_PROMPT + "".join("\n" + n for n in stable or [])
     return [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": system},
         {"role": "user", "content": content},
     ]
 
@@ -151,8 +160,11 @@ class Learn:
     note: str
 
 
-def parse_line(line: str) -> Step | Done | Learn | None:
-    """Parse one NDJSON line. Returns None for blank, prose or invalid lines."""
+def parse_line(line: str, next_id: int = 1) -> Step | Done | Learn | None:
+    """Parse one NDJSON line. Returns None for blank, prose or invalid lines.
+
+    Models often leave out the step number: number it ourselves instead of dropping the step
+    (dropped steps made whole runs do nothing, round after round)."""
     line = line.strip()
     if not line or _FENCE.match(line) or not line.startswith("{"):
         return None
@@ -167,6 +179,8 @@ def parse_line(line: str) -> Step | Done | Learn | None:
     try:
         if obj.get("done") is True:
             return Done.model_validate(obj)
+        if "do" in obj and not isinstance(obj.get("id"), int):
+            obj["id"] = next_id
         return Step.model_validate(obj)
     except ValidationError:
         return None
@@ -178,6 +192,7 @@ class Planner:
         self.max_steps = max_steps
         self.max_tokens = max_tokens
         self.skipped = 0  # invalid lines seen in the last plan() call
+        self._next_id = 1
         self.learned: list[str] = []  # {"learn":..} lines seen in the last plan() call
         self.vision_steps = 3
 
@@ -189,13 +204,16 @@ class Planner:
         failure: Mismatch | None = None,
         image: Image | None = None,
         notes: list[str] | None = None,
+        stable: list[str] | None = None,
     ) -> AsyncIterator[Step | Done]:
         max_steps = min(self.max_steps, self.vision_steps) if image is not None else self.max_steps
         messages = build_messages(
-            goal, snap, history, failure, self.max_steps, image, notes, self.vision_steps
+            goal, snap, history, failure, self.max_steps, image, notes, self.vision_steps,
+            stable,
         )
         self.skipped = 0
         self.learned = []
+        self._next_id = len(history or []) + 1
         n = 0
         buf = ""
         finished = False
@@ -225,7 +243,9 @@ class Planner:
             await stream.aclose()  # closes the HTTP request when cancelled early
 
     def _handle(self, line: str) -> Step | Done | None:
-        item = parse_line(line)
+        item = parse_line(line, self._next_id)
+        if isinstance(item, Step):
+            self._next_id = max(self._next_id, item.id) + 1
         if isinstance(item, Learn):
             self.learned.append(item.note)
             return None
