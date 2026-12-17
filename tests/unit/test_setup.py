@@ -265,7 +265,7 @@ def test_root_user_skips_pkexec(tmp_path):
 def test_status_all_shape(tmp_path):
     out = status_all(mkctx(tmp_path))
     assert [c["id"] for c in out] == ["accessibility", "input", "screen_capture", "microphone",
-                                      "voice_model", "autostart", "hotkey"]
+                                      "voice_model", "autostart", "hotkey", "window_helper"]
     json.dumps(out)
     assert out[0]["required"] and out[1]["needs_root"] and out[1]["needs_logout"]
 
@@ -309,3 +309,32 @@ def test_screen_capture_asks_once_at_setup(tmp_path):
     assert ScreenCapture().user_step(ctx2, "enable", None).ok and asked == [1]
     denied = mkctx(tmp_path, approve_screen=lambda: (False, "denied or cancelled"))
     assert ScreenCapture().user_step(denied, "enable", None).state == "ask_later"
+
+
+def test_window_helper_installs_and_waits_for_login(tmp_path):
+    cap = registry()["window_helper"]
+    info = "gnome-extensions info computer-use-linux@avifenesh.dev"
+    runner = Fake({info: RunResult(1),
+                   "gsettings get org.gnome.shell enabled-extensions": RunResult(0, "['a@b']\n")})
+    installed = []
+    ctx = mkctx(tmp_path, runner,
+                install_window_helper=lambda: (installed.append(1) or (True, "ok", True)))
+    assert cap.check(ctx).state == "disabled"
+    runner.answers = {**runner.answers, info: RunResult(0, "Enabled: Yes\nState: INITIALIZED\n")}
+    r = cap.enable(ctx)
+    assert r.ok and installed and r.needs_logout and "log in" in r.message
+    assert ["gnome-extensions", "enable", "computer-use-linux@avifenesh.dev"] in runner.calls
+    sets = [c for c in runner.calls if c[:3] == ["gsettings", "set", "org.gnome.shell"]]
+    assert sets and "computer-use-linux@avifenesh.dev" in sets[-1][-1]
+    runner.answers = {**runner.answers, info: RunResult(0, "Enabled: Yes\nState: ACTIVE\n")}
+    assert cap.check(ctx).state == "enabled"
+    assert cap.disable(ctx).state == "disabled"
+
+
+def test_window_helper_failure_and_other_desktops(tmp_path):
+    cap = registry()["window_helper"]
+    ctx = mkctx(tmp_path, Fake({"gnome-extensions info": RunResult(1)}),
+                install_window_helper=lambda: (False, "no binary", False))
+    r = cap.enable(ctx)
+    assert not r.ok and r.details == "no binary"
+    assert cap.check(mkctx(tmp_path, desktop="KDE")).state == "unavailable"

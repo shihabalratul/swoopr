@@ -62,6 +62,34 @@ def _approve_screen() -> tuple[bool, str]:
     return asyncio.run(go())
 
 
+def _install_window_helper() -> tuple[bool, str, bool]:
+    """Install + enable the computer-use helper's GNOME Shell extension (exact window list and
+    focus on GNOME Wayland). Returns (ok, message, needs_logout)."""
+    import asyncio
+    import json
+
+    from swoopr.desktop.cul import CulDesktop, CulError
+
+    async def go() -> dict:
+        d = CulDesktop()
+        try:
+            await d.start()
+            payload, _, _ = await d._call("setup_window_targeting")
+            return payload
+        finally:
+            await d.close()
+
+    try:
+        payload = asyncio.run(go())
+    except (CulError, OSError) as e:
+        return False, str(e)[:200], False
+    text = json.dumps(payload).lower()
+    failed = payload.get("ok") is False or bool(payload.get("error"))
+    relog = any(w in text for w in ("log out", "logout", "reload", "re-login", "restart"))
+    msg = str(payload.get("message") or payload.get("note") or payload.get("error") or "")[:200]
+    return not failed, msg, relog
+
+
 def _screen_approved() -> bool:
     from swoopr.desktop.capture import token_path
 
@@ -110,6 +138,7 @@ class Ctx:
     find_library: Callable[[str], str | None] = ctypes.util.find_library
     input_device_count: Callable[[], int | None] = _input_device_count
     approve_screen: Callable[[], tuple[bool, str]] = _approve_screen
+    install_window_helper: Callable[[], tuple[bool, str, bool]] = _install_window_helper
     screen_approved: Callable[[], bool] = _screen_approved
     os_release: str | None = None
     euid: int = field(default_factory=os.geteuid)

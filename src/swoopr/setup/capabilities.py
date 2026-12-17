@@ -371,6 +371,91 @@ class Hotkey(Capability):
         return Result(True, "enabled", f"Press {key} anywhere, then speak.")
 
 
+WINDOW_EXT = "computer-use-linux@avifenesh.dev"
+
+
+class WindowHelper(Capability):
+    """GNOME only: a small GNOME Shell extension that tells Swoopr exactly which windows are open
+    and which one is in front, and brings a window forward on request. GNOME on Wayland gives
+    other programs neither. Installed into the user's own extensions folder (no password)."""
+
+    id = "window_helper"
+    title = "Switch between windows exactly"
+    why = ("Lets Swoopr see every open window and bring the right one forward at once "
+           "(GNOME needs a small helper for this).")
+    default_on = True
+    needs_logout = True
+
+    def _info(self, ctx: Ctx) -> str | None:
+        from swoopr.setup.launcher import host
+
+        r = ctx.run(host(["gnome-extensions", "info", WINDOW_EXT], ctx.env))
+        return r.stdout if r.rc == 0 else None
+
+    def _enabled_list(self, ctx: Ctx) -> list[str] | None:
+        from swoopr.setup.launcher import host
+
+        r = ctx.run(host(["gsettings", "get", "org.gnome.shell", "enabled-extensions"], ctx.env))
+        if r.rc != 0:
+            return None
+        txt = r.stdout.strip().removeprefix("@as").strip()
+        return [x.strip().strip("'\"") for x in txt.strip("[]").split(",") if x.strip()]
+
+    def _set_enabled(self, ctx: Ctx, on: bool) -> bool:
+        """GNOME's own on-list: works before the shell has loaded the extension (a new one is
+        only picked up at the next login on Wayland), where `gnome-extensions enable` cannot."""
+        from swoopr.setup.launcher import host
+
+        cur = self._enabled_list(ctx)
+        if cur is None:
+            return False
+        new = ([*cur, WINDOW_EXT] if WINDOW_EXT not in cur else cur) if on else \
+            [x for x in cur if x != WINDOW_EXT]
+        if new == cur:
+            return True
+        return ctx.run(host(["gsettings", "set", "org.gnome.shell", "enabled-extensions",
+                             str(new)], ctx.env)).rc == 0
+
+    def check(self, ctx: Ctx) -> Status:
+        if ctx.desktop != "gnome":
+            return Status("unavailable", "only needed on GNOME; other desktops share this already")
+        info = self._info(ctx)
+        if info is None:
+            if WINDOW_EXT in (self._enabled_list(ctx) or []):
+                return Status("disabled", "installed; starts after you log out and back in")
+            return Status("disabled", "not installed")
+        fields = {k.strip().lower(): v.strip().lower() for k, _, v in
+                  (ln.partition(":") for ln in info.splitlines()) if v}
+        if fields.get("state") == "active":
+            return Status("enabled", "running")
+        if fields.get("enabled") == "yes":
+            return Status("disabled", "installed; starts after you log out and back in")
+        return Status("disabled", "installed but turned off")
+
+    def user_step(self, ctx: Ctx, op: str, ui: UI) -> Result:
+        from swoopr.setup.launcher import host
+
+        if ctx.desktop != "gnome":
+            return Result(True, "unavailable", "Not needed on this desktop.")
+        if op == "disable":
+            ctx.run(host(["gnome-extensions", "disable", WINDOW_EXT], ctx.env))
+            self._set_enabled(ctx, False)
+            return Result(True, "disabled", "Window helper turned off.")
+        ui.progress("Installing the window helper")
+        ok, msg, _relog = ctx.install_window_helper()
+        if not ok:
+            return Result(False, "failed", "Could not install the window helper.", details=msg)
+        ctx.run(host(["gnome-extensions", "enable", WINDOW_EXT], ctx.env))
+        if not self._set_enabled(ctx, True):
+            return Result(False, "failed", "Installed the window helper but could not turn it on.")
+        st = self.check(ctx)
+        if st.state == "enabled":
+            return Result(True, "enabled", "Window helper is on.")
+        return Result(True, "enabled", "Window helper installed. It starts the next time you "
+                      "log in.", needs_logout=True)
+
+
 CAPABILITIES: list[Capability] = [
     Accessibility(), Input(), ScreenCapture(), Microphone(), VoiceModel(), Autostart(), Hotkey(),
+    WindowHelper(),
 ]

@@ -14,6 +14,7 @@ You can change them later with `swoopr settings`.
 | Input | Swoopr's own virtual mouse and keyboard, so it can type and click in any app without extensions |
 | Screen capture | Only for vision mode. On Wayland you approve screen sharing once; after that it starts silently |
 | Microphone | Voice commands (speech recognition runs locally by default) |
+| Window helper (GNOME only) | To see every open window, know which one is in front and bring the right one forward at once |
 
 ## By desktop
 
@@ -28,7 +29,13 @@ have not been tried yet.
 
 ## Notes for GNOME on Wayland
 
-- No GNOME extension is needed.
+- GNOME on Wayland does not tell other programs which windows are open or which one is in
+  front, and does not let them bring a window forward. Swoopr's setup therefore installs a small
+  GNOME Shell extension (the window helper) into your own extensions folder and turns it on; no
+  password is needed. GNOME only loads a newly installed extension when you log in, so it starts
+  working after you log out and back in once. You can turn it off in Swoopr's settings.
+- Without the helper Swoopr still works: it switches windows through the overview, like a person
+  would, but apps that do not report focus (Chrome, Electron apps) are slower to switch to.
 - On Wayland, apps report element positions relative to their own window, and GNOME does not
   say where windows are. To mark something on screen precisely, Swoopr takes a screenshot first.
 - The on-screen layer runs through XWayland, which GNOME includes by default. It stays above
