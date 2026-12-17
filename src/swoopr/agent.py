@@ -290,7 +290,9 @@ class Agent:
         try:
             await self.desktop.key("super")
             deadline = loop.time() + 3.0  # the overview animates; GNOME may be busy
-            while (await self._focused_title() or "") != "Main stage":
+            # GNOME reports its stage ("Main stage") or no focused window at all while the
+            # overview is open; either way no app has focus, so typing cannot land in one.
+            while (await self._focused_title() or "") not in ("Main stage", ""):
                 if loop.time() > deadline:
                     with contextlib.suppress(Exception):
                         if (await self._focused_title() or "") in ("", "Main stage"):
@@ -305,7 +307,7 @@ class Agent:
                 await asyncio.sleep(0.1)
                 if await self._target_focused():
                     return True, "focused"
-            if (await self._focused_title() or "") == "Main stage":
+            if (await self._focused_title() or "") in ("Main stage", ""):
                 await self.desktop.key("Escape")
         except Exception as e:  # noqa: BLE001
             return False, f"error {type(e).__name__}"

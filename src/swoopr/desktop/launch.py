@@ -210,6 +210,14 @@ def open_uri(uri: str) -> ActionResult:
     """Open a URI/file with the default handler (Gio, falling back to xdg-open)."""
     t0 = time.perf_counter()
     ok, detail = False, ""
+    if in_container() and shutil.which("distrobox-host-exec"):
+        # The user's default browser/handler is the HOST's (the container has its own).
+        try:
+            _spawn(["distrobox-host-exec", "xdg-open", uri])
+            return ActionResult(True, "host xdg-open", route="open",
+                                latency_ms=(time.perf_counter() - t0) * 1000)
+        except OSError as e:
+            detail = f"host xdg-open failed: {e}"
     try:
         Gio = _gio()
         ok = bool(Gio.AppInfo.launch_default_for_uri(uri, None))

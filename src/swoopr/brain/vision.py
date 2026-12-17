@@ -69,6 +69,8 @@ VISION_PROMPT = """VISION MODE: the tree above is empty or too sparse, so you ar
   {{"id":N,"do":"drag","x":..,"y":..,"x2":..,"y2":..}}
   {{"id":N,"do":"mark","x":..,"y":..,"shape":"circle","text":"2-4 words"}} shows the user a spot
 Keyboard works as usual: key / shortcut / type (type with no target goes to the focused widget).
+Websites: {{"id":N,"do":"open","uri":"https://..."}} opens the user's default browser; never launch
+a different browser than the one the user named.
 Sliders: DRAG the handle (its current knob position) to the exact target point on the track
 (e.g. 75% = left end + 0.75 * track length); clicking the track only nudges it a step.
 Coordinates are pixels of THIS screenshot. Plan ALL steps you can already see (at most {n}).
