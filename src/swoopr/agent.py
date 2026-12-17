@@ -301,6 +301,20 @@ class Agent:
         title = str(w.get("title") or "")
         return not title or title == snap.window or snap.window in title or title in snap.window
 
+    async def _windows_note(self) -> list[str]:
+        """What a person knows without looking: which windows are open and which is in front.
+        The planner switches with {"do":"focus"} instead of guessing with alt+tab."""
+        try:
+            ws = await self.desktop.windows()
+        except Exception:  # noqa: BLE001
+            return []
+        titles = [(str(w.get("title") or ""), bool(w.get("focused"))) for w in ws]
+        titles = [(t, f) for t, f in titles if t and t != "Main stage"][:12]
+        if not titles:
+            return []
+        listed = "; ".join(f"{t[:60]}{' (in front)' if f else ''}" for t, f in titles)
+        return [f"OPEN WINDOWS (switch with focus): {listed}"]
+
     async def focus_window(self, name: str) -> tuple[bool, str]:
         """Bring an open window/app forward and make it the target for the rest of the run."""
         if not name:
@@ -816,6 +830,7 @@ class Agent:
         tm = res.timings_ms
         planner = self.vision_planner if vision else self.planner
         notes = self.notes.load(snap.app)
+        notes = [*notes, *(await self._windows_note())]
         if not vision and self.overlay is not None and not bounds_are_screen(self.desktop):
             notes = [*notes, 'To show/mark something here, output {"do":"look"} first '
                      "(element positions are window-relative on this desktop)."]
