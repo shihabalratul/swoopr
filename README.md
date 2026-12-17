@@ -32,11 +32,11 @@ your screen, your voice, and your desktop doing what you said.
 | 🐧 **Any distro, any desktop** | GNOME, KDE Plasma, Hyprland, Sway and other wlroots compositors, X11. Tested daily on Fedora + GNOME 50 (Wayland). |
 | 🔌 **Any model, your key** | OpenRouter, OpenAI, Anthropic via OpenRouter, Groq, Together, DeepSeek, **Ollama, LM Studio, vLLM** (fully local). Anything that speaks the OpenAI API. |
 | 🎙️ **Voice first, text too** | Press a shortcut and talk; it keeps listening and a small model ignores conversation that isn't for it. Typing works too. |
-| 👁️ **Works in any app** | Reads apps through the accessibility tree (fast, cheap), and falls back to seeing the screen and using mouse + keyboard for apps without one: games, editors, custom canvases. |
+| 👁️ **Works in any app** | Sees the screen and uses a real mouse and keyboard, like a person: click, drag, scroll slowly or fast, hover, hold keys, type, shortcuts. Works in browsers, chat apps, editors, games, anything. The accessibility tree, when an app has one, only helps it find things faster. |
 | ⚡ **Fast by design** | Text instead of screenshots where possible, several steps per model call, local checks after every step, re-plans only when something changes, and **replays tasks it has done before with no model call at all**. |
 | ✏️ **Shows you things** | "Where is the export button?" Swoopr circles it on your screen. Marks fade away and clicks pass through them. |
 | 🧩 **Plugs into your agent** | An MCP server for Claude Code, Codex, OpenCode, Cursor, Gemini CLI and more. |
-| 🛡️ **Safe by default** | Asks before sending, deleting, paying or creating. Refuses to type into a window it isn't targeting. Treats on-screen text as data, never instructions. Never types passwords. |
+| 🤝 **Checks with you on the big stuff** | Does everything on its own, and asks once before sending, deleting or paying. Makes sure the right window is in front before typing. Never types your passwords. |
 | 🔒 **Private** | The microphone is only open while Swoopr is listening. Screen frames are taken from a silent stream you approve once and are never saved. |
 
 ## Swoopr vs OpenAI Skydive
@@ -104,7 +104,7 @@ Every setting lives in `~/.config/swoopr/.env` (or `.env` in the working directo
 | `SWOOPR_BASE_URL` | Any OpenAI-compatible endpoint | `https://openrouter.ai/api/v1`, `http://localhost:11434/v1` |
 | `SWOOPR_API_KEY` / `OPENROUTER_API_KEY` / `GROQ_API_KEY` / `OPENAI_API_KEY` | API key | |
 | `SWOOPR_PLANNER_MODEL` | Plans the steps | `anthropic/claude-haiku-5.5` |
-| `SWOOPR_VISION_MODEL` | Reads the screen in apps without accessibility (needs image input) | `anthropic/claude-haiku-5.5` |
+| `SWOOPR_VISION_MODEL` | Reads the screen and decides where to click (needs image input) | `anthropic/claude-haiku-5.5` |
 | `SWOOPR_EXECUTOR_MODEL` | Small fast model: picks between similar buttons, filters speech | `mistralai/mistral-nemo` |
 | `SWOOPR_VISION_BASE_URL`, `SWOOPR_VISION_API_KEY` | Separate endpoint for the vision model | |
 | `SWOOPR_REASONING` | Hidden "thinking": `off` (default, fastest), `low`, `medium`, `high` | `off` |
@@ -166,8 +166,8 @@ your voice ──► speech to text ──► "is this for me?" (small model)
                                         │
               ┌─────────────────────────┴─────────────────────────┐
               ▼                                                   ▼
-  accessibility tree (text, fast)                  screen frames + mouse/keyboard
-  exact match → tiny decision model                 (apps without accessibility)
+  sees the screen (frames) + reads text      real mouse + keyboard, like a person
+  where apps expose it (faster lookup)       (click, drag, scroll, hover, type, keys)
               └─────────────────────────┬─────────────────────────┘
                                         ▼
             check each step locally; re-plan only when the screen disagrees
@@ -187,7 +187,7 @@ on-screen strip and marks, and the MCP server.
 ## Roadmap
 
 - [x] Voice app with shortcut, continuous listening and spoken "yes" confirmations
-- [x] Any app: accessibility tree + screen/mouse/keyboard fallback
+- [x] Any app: sees the screen, acts with a real mouse and keyboard
 - [x] On-screen strip and marks (GNOME Wayland, no extension)
 - [x] Record and replay
 - [ ] Spoken replies

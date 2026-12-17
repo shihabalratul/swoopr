@@ -212,3 +212,23 @@ async def test_type_after_a_click_goes_to_the_focused_widget_even_if_the_tree_hi
     assert (await ex.run_step(Step(id=2, do="click", target="e2"))).ok
     r = await ex.run_step(Step(id=3, do="type", text="github.com"))
     assert r.ok and any(c[0] == "type" and c[1] == "github.com" for c in d.calls)
+
+
+async def test_tree_click_without_native_action_needs_pixels_on_wayland():
+    """A heading/text click would fall back to the pointer at window-relative bounds and land
+    in another window: refuse it so the agent clicks by pixel from the screen."""
+    from swoopr.brain.executor import REASON_NEEDS_PIXELS
+    from swoopr.types import Element, Rect
+
+    heading = Element(id="h1", role="heading", name="Mathematical Analysis 1",
+                      bounds=Rect(10, 10, 100, 20))
+    button = Element(id="b1", role="button", name="Open", actions=("click",),
+                     bounds=Rect(10, 40, 50, 20))
+    d = FakeDesk([heading, button])
+    d.BOUNDS_ARE_SCREEN = False
+    ex = Executor(d, None)
+    r = await ex.run_step(Step(id=1, do="click", target="h1"))
+    assert not r.ok and r.detail.startswith(REASON_NEEDS_PIXELS)
+    assert d.calls == [] or all(c[0] != "click" for c in d.calls)
+    r = await ex.run_step(Step(id=2, do="click", target="b1"))
+    assert r.ok  # a native action is safe

@@ -32,8 +32,18 @@ ConfirmFn = Callable[[str], Awaitable[bool] | bool]
 REASON_DECLINED = "declined by user"
 REASON_REFUSED = "refused by safety policy"
 REASON_MISSING = "target not found"
-REASON_NEEDS_PIXELS = "element position unknown here (window-relative bounds): mark by pixel"
+REASON_NEEDS_PIXELS = ("element position unknown here (window-relative bounds): click/mark it by "
+                       "pixel x,y from the screenshot")
 
+
+_NATIVE = ("click", "press", "toggle", "activate", "jump", "open")
+
+
+def _native_click(el: Element, do: str) -> bool:
+    """A plain left click on this element runs its own accessibility action (no pointer)."""
+    if do != "click" or not el.actions:
+        return False
+    return el.actions[0].lower().replace(" ", "") in _NATIVE
 
 def bounds_are_screen(desktop) -> bool:
     """Are Element.bounds screen coordinates? On GNOME Wayland AT-SPI reports positions relative
@@ -565,6 +575,14 @@ class Executor:
                 return self._fail(step, REASON_DECLINED, "", t)
 
         # ---- act
+        if (step.do in {"click", "double_click", "right_click"} and step.target and snap
+                and not bounds_are_screen(self.desktop)):
+            el = snap.get(step.target)
+            if el is not None and not _native_click(el, step.do):
+                # The backend would fall back to a pointer click at the element's bounds, which
+                # here are window-relative: it would land somewhere else on the screen (another
+                # window!). Click it by pixel from the screen instead, like a person.
+                return self._fail(step, REASON_NEEDS_PIXELS, "", t)
         t2 = time.perf_counter()
         res = await self._act(step)
         t["act"] = (time.perf_counter() - t2) * 1000

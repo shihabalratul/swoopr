@@ -250,6 +250,31 @@ class SwooprApp:
         if overlay is not None:
             overlay.on_event = self._on_overlay_event
 
+    async def _refresh_hints(self) -> None:
+        """Give speech recognition the names on screen (windows, apps), at most every 20 s."""
+        eng = getattr(self.voice, "engine", None)
+        if eng is None or not hasattr(eng, "hints"):
+            return
+        now = time.monotonic()
+        if now - getattr(self, "_hints_at", -99.0) < 20:
+            return
+        self._hints_at = now
+        names: list[str] = ["Swoopr"]
+        try:
+            for w in await self.agent.desktop.windows():
+                t = str(w.get("title") or "")
+                names += [p.strip() for p in re.split(r"[—–|·:-]", t) if 2 < len(p.strip()) < 30]
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from swoopr.desktop.launch import list_desktop_apps
+
+            apps = await asyncio.to_thread(list_desktop_apps)
+            names += [str(a.get("name") or "") for a in apps][:80]
+        except Exception:  # noqa: BLE001
+            pass
+        eng.hints = list(dict.fromkeys(n for n in names if n))
+
     def with_context(self, text: str) -> str:
         """The conversation so far, so follow-ups ("now send it", "why didn't you write it?")
         refer to what came before."""
@@ -298,6 +323,7 @@ class SwooprApp:
             await self._lip("listen")
             asyncio.ensure_future(self.agent.warm())  # reopen idle streams meanwhile
             while not self._cancel.is_set():
+                await self._refresh_hints()
                 text = await self.voice.listen_once(start_timeout=3600, max_s=60,
                                                     cancel=self._cancel)
                 stamp = time.strftime("%H:%M:%S")

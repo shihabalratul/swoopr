@@ -128,6 +128,7 @@ class ChatAudioEngine(_HttpEngine):
     def __init__(self, *args, max_tokens: int = 400, **kw) -> None:
         super().__init__(*args, **kw)
         self.max_tokens = max_tokens
+        self.hints: list[str] = []  # app/window names; set by the app before listening
 
     def build_payload(self, audio) -> dict:
         if self.language.lower() in AUTO:
@@ -138,6 +139,9 @@ class ChatAudioEngine(_HttpEngine):
                    f"{self.language}). Output only the spoken words. "
                    "If there is no clear speech, output nothing.")
         ask += " Reply with only the transcript text: no commentary, no translation, no quotes."
+        if self.hints:  # names on the user's screen, so "Claude" is not heard as "Cloud"
+            ask += (" Names that may be spoken (spell them like this): "
+                    + ", ".join(self.hints[:40]) + ".")
         return {
             "model": self.model,
             "temperature": 0,

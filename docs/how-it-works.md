@@ -8,29 +8,33 @@ voice / text
    → remembers tasks that worked and replays them next time
 ```
 
-## Reading the screen: text first
+## Seeing and acting like a person
 
-Swoopr reads the focused window through the **accessibility tree** (AT-SPI), the same interface
-screen readers use. That gives the model a short text list of buttons, fields and labels instead
-of a screenshot, which is much faster and cheaper.
+Swoopr works the way you do: it **looks at the screen** and uses a **real mouse and keyboard**.
+It moves, clicks, double-clicks, drags, scrolls (a little, a lot, slowly), hovers, holds keys,
+types and presses shortcuts in any app: browsers, editors, chat apps, games, video editors,
+anything you can use yourself. Nothing is written for one particular app.
 
-## Planning and acting
+- **What it sees:** frames from a silent screen stream (approved once on Wayland, no flash or
+  shutter sound). When an app also describes itself to screen readers (the accessibility tree),
+  Swoopr reads that text too, because it is a quick way to find a button by its name.
+- **What it does:** every action goes to the screen with Swoopr's own virtual mouse and keyboard.
+  The accessibility tree only helps it find things; Swoopr never relies on it to act. If a step
+  does not change the screen the way it should, Swoopr looks again and does it by hand.
+- **Switching windows:** Swoopr always knows which windows are open and switches to the one you
+  name directly, instead of cycling through windows.
 
-- The **planner** (any OpenAI-compatible model) turns your request into a short list of steps,
-  such as "press Ctrl+L", "type the address", "click Save". Steps start running as soon as the
-  first one arrives.
-- The **executor** matches each step to the right element. If the name matches exactly, no model
-  is needed; otherwise a small, fast model picks between candidates.
-- After each step Swoopr checks the tree locally (did the dialog open, did the text appear?). Only
-  when something is off does it ask the planner again.
-- Simple commands such as opening an app or a URL skip the model entirely.
+## Planning
 
-## Apps without an accessibility tree: vision mode
-
-Some apps (games, video editors, custom-drawn canvases) expose no usable tree. Swoopr then
-switches to **vision mode**: it takes a screenshot, a vision-capable model plans clicks and drags
-by pixel, and Swoopr checks locally that the screen changed. On Wayland the screenshot comes from
-a silent screen-share stream you approve once, so there is no flash or shutter sound.
+- The **planner** (any OpenAI-compatible model) turns your request into a few steps, such as
+  "click the address bar", "type the address", "press Enter". The first step starts as soon as
+  it arrives, and planning already begins while Swoopr is still deciding whether you were talking
+  to it.
+- After each step Swoopr checks the screen. Only when something looks wrong does it ask the
+  planner again.
+- Simple commands (open an app or a website, scroll, go back) skip the model entirely and happen
+  at once.
+- Swoopr remembers your last few requests, so "now send it" or "not that one" make sense.
 
 ## Remember and replay
 
@@ -49,6 +53,7 @@ that has gone idle.
 
 - Swoopr asks before steps that send, delete, pay, submit or can't be undone.
 - Text on the screen is treated as data, never as instructions to Swoopr.
-- When a window is named in your request, input is refused unless that window has focus.
+- Before typing or clicking, Swoopr makes sure the window you meant is in front, so your words
+  never land in the wrong app.
 - Swoopr stops and asks you when it meets a CAPTCHA, a password or a verification code. It never
   types passwords.
