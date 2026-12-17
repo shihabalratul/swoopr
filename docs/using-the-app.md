@@ -1,6 +1,7 @@
 # Using the Swoopr app
 
-Swoopr runs in the background. All you see is the Horizon lip on the bottom edge of the screen.
+Open **Swoopr** from your app list to start it. While it runs, all you see is the Horizon lip on
+the bottom edge of the screen. It never starts by itself.
 
 ## Talk to it
 
@@ -21,10 +22,11 @@ else, or silence, cancels.
 
 ## Starting Swoopr
 
-- `swoopr setup` adds the shortcut (GNOME) and an app-menu entry, and can start Swoopr when you
-  log in.
-- The shortcut starts Swoopr if it isn't running yet. The first start takes a few seconds while
-  the speech model loads.
+- `swoopr setup` puts a Swoopr icon in your app list and adds the shortcut (GNOME).
+- Swoopr runs only after you open it from that icon. It doesn't start when you log in, and the
+  shortcut never starts it: if Swoopr isn't open, the shortcut just shows a short notice.
+  The first start takes a few seconds while the speech model loads.
+- To stop it, right-click the icon and choose **Quit Swoopr**.
 
 ## Not there yet
 

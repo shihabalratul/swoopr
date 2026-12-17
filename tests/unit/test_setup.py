@@ -197,19 +197,51 @@ def test_voice_model_download_failure(tmp_path):
     assert not r.ok and "ensure_model" in r.details
 
 
-def test_autostart_roundtrip(tmp_path):
-    cap = registry()["autostart"]
+def test_app_icon_is_the_only_way_to_start(tmp_path):
+    cap = registry()["app_icon"]
     ctx = mkctx(tmp_path)
+    old = tmp_path / "autostart" / "swoopr.desktop"  # an older version's login entry
+    old.parent.mkdir(parents=True)
+    old.write_text("x")
     assert cap.check(ctx).state == "disabled"
-    assert cap.enable(ctx).ok
-    f = tmp_path / "autostart" / "swoopr.desktop"
+    assert cap.enable(ctx).ok and cap.check(ctx).state == "enabled"
+    f = tmp_path / ".local/share/applications/swoopr.desktop"
     txt = f.read_text()
-    assert "swoopr-wake --start-only" in txt and cap.check(ctx).state == "enabled"
-    assert (tmp_path / "swoopr" / "swoopr-wake").exists()
-    assert cap.disable(ctx).state == "disabled" and not f.exists()
+    assert "swoopr-wake --open" in txt and "swoopr-wake --quit" in txt
+    assert "Autostart" not in txt and not old.exists()
+    icon = tmp_path / ".local/share/icons/hicolor/scalable/apps/swoopr.svg"
+    assert icon.exists() and f"Icon={icon}" in txt
+    script = (tmp_path / "swoopr" / "swoopr-wake").read_text()
+    assert "never starts one" in script and str(icon) in script
+    assert cap.disable(ctx).state == "disabled" and not f.exists() and not icon.exists()
 
 
-def test_hotkey_adds_gnome_shortcut_and_menu_entry(tmp_path):
+def test_wake_script_modes(tmp_path):
+    """Run the generated script with system python: the shortcut never starts Swoopr."""
+    import subprocess
+    import sys
+
+    from swoopr.setup.launcher import write_wake_script
+
+    flag = tmp_path / "started"
+    start = [sys.executable, "-c", f"open({str(flag)!r}, 'w').close()"]
+    script = write_wake_script(tmp_path, start, "x")
+    env = {"XDG_RUNTIME_DIR": str(tmp_path), "PATH": "/nonexistent"}
+    subprocess.run([sys.executable, str(script)], env=env, timeout=10, check=True)
+    subprocess.run([sys.executable, str(script), "--quit"], env=env, timeout=10, check=True)
+    assert not flag.exists()
+    p = subprocess.Popen([sys.executable, str(script), "--open"], env=env)
+    for _ in range(50):
+        if flag.exists():
+            break
+        import time
+
+        time.sleep(0.1)
+    p.kill()
+    assert flag.exists()
+
+
+def test_hotkey_adds_gnome_shortcut(tmp_path):
     cap = registry()["hotkey"]
     runner = Fake({"gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings":
                    RunResult(0, "['/org/x/']\n")})
@@ -221,7 +253,7 @@ def test_hotkey_adds_gnome_shortcut_and_menu_entry(tmp_path):
     assert sets[2][3:] == ["binding", "<Super>slash"]
     assert "swoopr-wake" in sets[1][4]
     assert sets[3][3:] == ["custom-keybindings", str(["/org/x/", KB_PATH])]
-    assert (tmp_path / ".local/share/applications/swoopr.desktop").exists()
+    assert not (tmp_path / ".local/share/applications/swoopr.desktop").exists()
 
 
 def test_hotkey_elsewhere_is_unavailable(tmp_path):
@@ -265,15 +297,15 @@ def test_root_user_skips_pkexec(tmp_path):
 def test_status_all_shape(tmp_path):
     out = status_all(mkctx(tmp_path))
     assert [c["id"] for c in out] == ["accessibility", "input", "screen_capture", "microphone",
-                                      "voice_model", "autostart", "hotkey", "window_helper"]
+                                      "voice_model", "app_icon", "hotkey", "window_helper"]
     json.dumps(out)
     assert out[0]["required"] and out[1]["needs_root"] and out[1]["needs_logout"]
 
 
 def test_run_setup_records_permissions(tmp_path):
     ctx = mkctx(tmp_path, Fake({"pkexec": RunResult(126)}))
-    out = flow.run_setup({"input": "allowed", "autostart": "declined", "hotkey": "ask_later"}, ctx)
-    assert out["permissions"] == {"input": "ask_later", "autostart": "declined",
+    out = flow.run_setup({"input": "allowed", "app_icon": "declined", "hotkey": "ask_later"}, ctx)
+    assert out["permissions"] == {"input": "ask_later", "app_icon": "declined",
                                   "hotkey": "ask_later"}
     assert settings.get_permission("input") == "ask_later"
     ctx = mkctx(tmp_path)
@@ -285,10 +317,10 @@ def test_run_setup_records_permissions(tmp_path):
 
 def test_set_permission_off(tmp_path):
     ctx = mkctx(tmp_path)
-    r = flow.set_permission("autostart", True, ctx)
-    assert r.ok and settings.get_permission("autostart") == "allowed"
-    flow.set_permission("autostart", False, ctx)
-    assert settings.get_permission("autostart") == "declined"
+    r = flow.set_permission("app_icon", True, ctx)
+    assert r.ok and settings.get_permission("app_icon") == "allowed"
+    flow.set_permission("app_icon", False, ctx)
+    assert settings.get_permission("app_icon") == "declined"
     with pytest.raises(ValueError):
         flow.set_permission("nope", True, ctx)
 

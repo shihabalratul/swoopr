@@ -81,7 +81,8 @@ def _fake_ctx(tmp_path):
 
     return Ctx(
         runner=lambda argv, timeout=15: RunResult(0, "false\n"),
-        env={"XDG_CURRENT_DESKTOP": "GNOME", "XDG_CONFIG_HOME": str(tmp_path)},
+        env={"XDG_CURRENT_DESKTOP": "GNOME", "XDG_CONFIG_HOME": str(tmp_path),
+             "HOME": str(tmp_path)},
         which=lambda n: f"/usr/bin/{n}",
         exists=lambda p: False, access=lambda p, m: False, listdir=lambda p: [],
         find_library=lambda n: "libportaudio", input_device_count=lambda: 1,
@@ -112,15 +113,15 @@ def test_setup_yes_and_settings(monkeypatch, tmp_path, capsys):
     assert cli.main(["setup", "--yes", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["permissions"]["input"] == "allowed" and out["needs_logout"]
-    assert out["permissions"]["autostart"] == "ask_later"
+    assert out["permissions"]["app_icon"] == "allowed"
     assert cli.main(["settings", "set", "voice.language", "fr"]) == 0
-    assert cli.main(["settings", "permission", "autostart", "on"]) == 0
-    assert cli.main(["settings", "permission", "autostart", "off"]) == 0
+    assert cli.main(["settings", "permission", "app_icon", "on"]) == 0
+    assert cli.main(["settings", "permission", "app_icon", "off"]) == 0
     assert cli.main(["settings", "set", "provider.api_key", "sk-x"]) == 2
     capsys.readouterr()
     assert cli.main(["settings", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert data["voice"]["language"] == "fr" and data["permissions"]["autostart"] == "declined"
+    assert data["voice"]["language"] == "fr" and data["permissions"]["app_icon"] == "declined"
     assert "sk-x" not in json.dumps(data)
 
 

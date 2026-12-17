@@ -57,7 +57,7 @@ Swoopr is an independent project, not affiliated with OpenAI.
 git clone https://github.com/shihabalratul/swoopr && cd swoopr
 uv venv --python /usr/bin/python3 --system-site-packages .venv
 uv pip install -p .venv/bin/python -e '.[voice]'
-.venv/bin/swoopr setup      # one password prompt at most: shortcut, permissions, autostart
+.venv/bin/swoopr setup      # one password prompt at most: app icon, shortcut, permissions
 ```
 
 Put a model in `~/.config/swoopr/.env` (one OpenRouter key is enough to start):
@@ -78,7 +78,8 @@ System packages: PyGObject + AT-SPI (`python3-gi gir1.2-atspi-2.0` on Debian/Ubu
 
 ## Talk to it
 
-1. Press **Super + /** (or click the strip on the bottom edge). The strip opens: Swoopr is listening.
+1. Open **Swoopr** from your app list (it never starts on its own; right-click the icon to quit).
+   Then press **Super + /** (or click the strip on the bottom edge). The strip opens: Swoopr is listening.
 2. Say what you want. Swoopr keeps listening until you say **"stop listening"**, press the
    shortcut again, or click the strip. Conversation with other people is ignored;
    *"Swoopr, …"* always counts.
@@ -150,7 +151,7 @@ See [docs/mcp.md](docs/mcp.md).
 
 ```bash
 swoopr app                                            # the always-on app (strip + voice)
-swoopr wake                                           # what the shortcut runs
+swoopr wake                                           # wake Swoopr, starting it if needed
 swoopr "open the Files app and search for invoice"   # one typed command
 swoopr listen --lang en                               # voice loop in the terminal
 swoopr setup | settings | doctor | bench              # setup, settings, health check, speed test

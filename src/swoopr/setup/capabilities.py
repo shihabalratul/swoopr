@@ -269,39 +269,51 @@ def _swoopr_dir(ctx: Ctx) -> Path:
     return Path(d) if d else ctx.config_home / "swoopr"
 
 
-def _wake_script(ctx: Ctx) -> Path:
-    from swoopr.setup.launcher import start_command, write_wake_script
-
-    return write_wake_script(_swoopr_dir(ctx), start_command(ctx.env))
-
-
 def _data_home(ctx: Ctx) -> Path:
     x = ctx.env.get("XDG_DATA_HOME")
     return Path(x) if x else Path(ctx.env.get("HOME") or Path.home()) / ".local" / "share"
 
 
-class Autostart(Capability):
-    id = "autostart"
-    title = "Start with my desktop"
-    why = "Has Swoopr ready in the background when you log in (the lip on the bottom edge)."
+def _icon_path(ctx: Ctx) -> Path:
+    return _data_home(ctx) / "icons" / "hicolor" / "scalable" / "apps" / "swoopr.svg"
 
-    def _file(self, ctx: Ctx):
-        return ctx.config_home / "autostart" / "swoopr.desktop"
+
+def _wake_script(ctx: Ctx) -> Path:
+    from swoopr.setup.launcher import start_command, write_wake_script
+
+    return write_wake_script(_swoopr_dir(ctx), start_command(ctx.env), str(_icon_path(ctx)))
+
+
+class AppIcon(Capability):
+    """Swoopr in the app list. Opening it is the only way Swoopr starts: it never starts at
+    login or from the shortcut, and its "Quit Swoopr" action stops it."""
+
+    id = "app_icon"
+    title = "Swoopr in my app list"
+    why = "Open Swoopr from its icon when you want it. Right-click the icon to quit it."
+    default_on = True
+
+    def _file(self, ctx: Ctx) -> Path:
+        return _data_home(ctx) / "applications" / "swoopr.desktop"
 
     def check(self, ctx: Ctx) -> Status:
         on = self._file(ctx).exists()
         return Status("enabled" if on else "disabled", str(self._file(ctx)))
 
     def user_step(self, ctx: Ctx, op: str, ui: UI) -> Result:
-        from swoopr.setup.launcher import menu_entry
+        from swoopr.setup.launcher import menu_entry, write_icon
 
         f = self._file(ctx)
+        # Older versions could start Swoopr at login; it now runs only when opened.
+        (ctx.config_home / "autostart" / "swoopr.desktop").unlink(missing_ok=True)
         if op == "disable":
             f.unlink(missing_ok=True)
-            return Result(True, "disabled", "Swoopr will not start automatically.")
+            _icon_path(ctx).unlink(missing_ok=True)
+            return Result(True, "disabled", "Swoopr removed from your app list.")
+        icon = write_icon(_data_home(ctx))
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(menu_entry(_wake_script(ctx), start_only=True))
-        return Result(True, "enabled", "Swoopr will start when you log in.")
+        f.write_text(menu_entry(_wake_script(ctx), str(icon)))
+        return Result(True, "enabled", "Open Swoopr from your app list to start it.")
 
 
 MEDIA_KEYS = "org.gnome.settings-daemon.plugins.media-keys"
@@ -311,7 +323,7 @@ KB_PATH = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/swoo
 class Hotkey(Capability):
     id = "hotkey"
     title = "Talk shortcut (Super+/)"
-    why = "Press it from any app, then say what you want. Also adds Swoopr to the app menu."
+    why = "Once Swoopr is open, press it from any app, then say what you want."
 
     def _binding(self, ctx: Ctx) -> str:
         from swoopr.setup.launcher import DEFAULT_HOTKEY
@@ -336,7 +348,7 @@ class Hotkey(Capability):
         return Status("enabled" if KB_PATH in cur else "disabled", self._binding(ctx))
 
     def user_step(self, ctx: Ctx, op: str, ui: UI) -> Result:
-        from swoopr.setup.launcher import host, menu_entry, wake_command
+        from swoopr.setup.launcher import host, wake_command
 
         if ctx.desktop != "gnome":
             return Result(False, "unavailable",
@@ -345,11 +357,9 @@ class Hotkey(Capability):
         if cur is None:
             return Result(False, "failed", "Could not read GNOME shortcuts.")
         rel = f"{MEDIA_KEYS}.custom-keybinding:{KB_PATH}"
-        menu = _data_home(ctx) / "applications" / "swoopr.desktop"
         if op == "disable":
             new = [x for x in cur if x != KB_PATH]
             ctx.run(host(["gsettings", "set", MEDIA_KEYS, "custom-keybindings", str(new)], ctx.env))
-            menu.unlink(missing_ok=True)
             return Result(True, "disabled", "Shortcut removed.")
         script = _wake_script(ctx)
         steps = [
@@ -365,8 +375,6 @@ class Hotkey(Capability):
             if r.rc != 0:
                 return Result(False, "failed",
                               f"Could not set the shortcut: {r.stderr.strip()[:120]}")
-        menu.parent.mkdir(parents=True, exist_ok=True)
-        menu.write_text(menu_entry(script))
         key = self._binding(ctx).replace("<Super>", "Super+").replace("slash", "/")
         return Result(True, "enabled", f"Press {key} anywhere, then speak.")
 
@@ -456,6 +464,6 @@ class WindowHelper(Capability):
 
 
 CAPABILITIES: list[Capability] = [
-    Accessibility(), Input(), ScreenCapture(), Microphone(), VoiceModel(), Autostart(), Hotkey(),
+    Accessibility(), Input(), ScreenCapture(), Microphone(), VoiceModel(), AppIcon(), Hotkey(),
     WindowHelper(),
 ]
