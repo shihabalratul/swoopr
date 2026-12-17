@@ -238,8 +238,13 @@ class Agent:
             except Exception:  # noqa: BLE001
                 pass
             if not await self._target_focused():
-                ok = await self._focus_via_overview(self.target_window)
-                await self._emit("activate", window=self.target_window, ok=ok, detail="overview")
+                ok = False
+                for attempt, wait in ((1, 0.45), (2, 1.0)):  # retry once, slower
+                    ok, why = await self._focus_via_overview(self.target_window, wait)
+                    await self._emit("activate", window=self.target_window, ok=ok,
+                                     detail=f"overview #{attempt}: {why}")
+                    if ok:
+                        break
 
     async def _snapshot_is_focused(self, snap: Snapshot) -> bool:
         """Does the tree belong to the window that really has focus? Unknown -> trust it."""
@@ -266,12 +271,12 @@ class Agent:
         w = await self._focused()
         return w is not None and _matches(w.get("title"), w.get("app"), self.target_window)
 
-    async def _focus_via_overview(self, name: str) -> bool:
+    async def _focus_via_overview(self, name: str, wait: float = 0.45) -> tuple[bool, str]:
         """GNOME Wayland refuses focus requests from other programs ("X is ready" instead).
         Do what a person does: Super, type the app name, Enter. Typing only starts once the
         overview really has focus (GNOME Shell's "Main stage"), so no keys reach an app."""
         if os.environ.get("XDG_CURRENT_DESKTOP", "").lower().find("gnome") < 0:
-            return False
+            return False, "not GNOME"
         loop = asyncio.get_running_loop()
         try:
             await self.desktop.key("super")
@@ -281,21 +286,21 @@ class Agent:
                     with contextlib.suppress(Exception):
                         if (await self._focused_title() or "") in ("", "Main stage"):
                             await self.desktop.key("Escape")  # never leave it open
-                    return False  # overview not confirmed: type nothing
+                    return False, f"overview did not open (focus {await self._focused_title()!r})"
                 await asyncio.sleep(0.1)
             await self.desktop.type(name.split(" - ")[0][:40])
-            await asyncio.sleep(0.45)
+            await asyncio.sleep(wait)  # search results appear
             await self.desktop.key("Return")
             deadline = loop.time() + 3.0
             while loop.time() < deadline:
                 await asyncio.sleep(0.1)
                 if await self._target_focused():
-                    return True
+                    return True, "focused"
             if (await self._focused_title() or "") == "Main stage":
                 await self.desktop.key("Escape")
-        except Exception:  # noqa: BLE001
-            return False
-        return False
+        except Exception as e:  # noqa: BLE001
+            return False, f"error {type(e).__name__}"
+        return False, f"after Enter the focus is {await self._focused_title()!r}"
 
     async def warm(self) -> dict[str, Any]:
         """Warm start: open the desktop's capture/input devices and the model connections in
@@ -353,7 +358,13 @@ class Agent:
                 self.executor.desktop = FocusGuard(self.desktop, self.target_window)
             else:
                 self.executor.desktop = self.desktop
-            await self._run(goal, res, t_start)
+            if self.target_window and self.focus_guard and not await self._target_focused() \
+                    and await self._focused() is not None:
+                res.error = (f"couldn't bring {self.target_window!r} to the front "
+                             f"(the focused window is {await self._focused_title()!r})")
+                res.say = f"I couldn't switch to {self.target_window}. Please click it once."
+            else:
+                await self._run(goal, res, t_start)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # LLM / desktop failures end the run, never crash the caller

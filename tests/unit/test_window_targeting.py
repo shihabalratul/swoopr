@@ -144,3 +144,26 @@ def test_overview_not_opening_types_nothing(monkeypatch):
         assert Desk.typed == []
 
     asyncio.run(go())
+
+
+def test_unfocusable_target_stops_early_with_a_clear_message(monkeypatch, tmp_path):
+    """No 20 s of refused clicks: if the target can't be brought forward, say so and stop."""
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "KDE")  # no overview trick here
+    from test_brain_support import FakeDesk, FakeServer
+
+    from swoopr.brain.replay import ReplayCache
+
+    class Desk(FakeDesk):
+        async def windows(self):
+            return [{"title": "Claude", "focused": True}, {"title": "Zen Browser", "focused": False}]
+
+        async def activate(self, w):
+            from swoopr.types import ActionResult
+
+            return ActionResult(True, "ignored")
+
+    srv = FakeServer()
+    llm = srv.llm(tmp_path)
+    ag = Agent(Desk([]), llm, llm, replay=ReplayCache(tmp_path / "r.json"), window="Zen")
+    res = asyncio.run(ag.run("open github"))
+    assert not res.ok and "couldn't bring 'Zen'" in res.error and not srv.requests
