@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import difflib
 import os
 import shlex
@@ -12,6 +13,7 @@ import subprocess
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Any
 
 from swoopr.types import ActionResult
 
@@ -174,19 +176,43 @@ def start_app(app: str) -> tuple[bool, str]:
     return False, f"no application matching {app!r}"
 
 
+def open_uri_with(app: str, uri: str) -> ActionResult:
+    """Open ``uri`` in a named app ("open wikipedia in Chrome"), not the default handler."""
+    try:
+        Gio = _gio()
+        found = resolve_app(app)
+    except Exception:  # noqa: BLE001 - gi missing
+        found = None
+    if not found:
+        return ActionResult(False, f"no application matching {app!r}", route="open")
+    if found.get("host"):
+        _spawn(["distrobox-host-exec", "gtk-launch", found["id"].removesuffix(".desktop"), uri])
+        return ActionResult(True, f"{found['name']} (host) {uri}", route="open")
+    ai = Gio.DesktopAppInfo.new(found["id"])
+    if ai is not None and ai.launch_uris([uri], Gio.AppLaunchContext()):
+        return ActionResult(True, f"{found['name']} {uri}", route="open")
+    return ActionResult(False, f"could not open {uri} in {found['name']}", route="open")
+
+
 def _key(w: dict) -> tuple:
     return (w.get("window_id"), w.get("app_id") or w.get("wm_class"), w.get("title"), w.get("pid"))
 
 
 async def launch_and_wait(
     app: str, list_windows: Callable[[], Awaitable[list[dict]]], wait_window: float = 10.0,
+    frame: Callable[[], Awaitable[Any]] | None = None,
 ) -> ActionResult:
-    """Launch and wait for a *new* top-level window to appear (diff of window lists)."""
+    """Launch and wait for a *new* top-level window: in the window list, or (apps the window
+    list cannot see) on screen: a big change in the screen frame that then holds still."""
     t0 = time.perf_counter()
     try:
         before = {_key(w) for w in await list_windows()}
     except Exception:  # noqa: BLE001
         before = set()
+    first = last = None
+    if frame is not None:
+        with contextlib.suppress(Exception):
+            first = await frame()
     ok, detail = await asyncio.to_thread(start_app, app)
     if not ok:
         return ActionResult(False, detail, route="launch", latency_ms=(time.perf_counter() - t0) * 1000)
@@ -202,6 +228,15 @@ async def launch_and_wait(
             w = new[0]
             return ActionResult(True, f"{detail}; window {w.get('title')!r}", route="launch",
                                 latency_ms=(time.perf_counter() - t0) * 1000)
+        if first is not None:
+            try:
+                cur = await frame()
+            except Exception:  # noqa: BLE001
+                continue
+            if cur.differs(first, tol=8.0) and last is not None and not cur.differs(last):
+                return ActionResult(True, f"{detail}; a new window is on screen", route="launch",
+                                    latency_ms=(time.perf_counter() - t0) * 1000)
+            last = cur
     return ActionResult(False, f"{detail}; no new window within {wait_window}s", route="launch",
                         latency_ms=(time.perf_counter() - t0) * 1000)
 

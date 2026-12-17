@@ -27,6 +27,9 @@ Ollama, LM Studio, vLLM and others.
 | `SWOOPR_KEYBOARD` | `auto` (Swoopr's own virtual keyboard, US layout), `cul` | `auto` |
 | `SWOOPR_OVERLAY` | `1` shows the Horizon strip and marks, `0` turns them off | `1` |
 | `SWOOPR_SEE_FIRST` | `1` shows the model the screen in its first call (fastest), `0` starts from the element list only | `1` |
+| `SWOOPR_SPLIT` | `1` splits a request with several parts ("open Chrome and search for X") into steps done one after another; the first starts while the rest is still being split | `1` |
+| `SWOOPR_BACKUP_MODEL` | A second model that is also asked when the main one has not started answering after `SWOOPR_BACKUP_AFTER_S` seconds; the first answer wins | unset |
+| `SWOOPR_BACKUP_AFTER_S` | How long to wait for the main model before asking the backup | `1.2` |
 | `SWOOPR_CONFIG_DIR` | Where settings and the screen-share approval are stored | `~/.config/swoopr` |
 
 ## Settings from the command line

@@ -8,7 +8,7 @@ import inspect
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -87,12 +87,16 @@ _JOINER = re.compile(r"\b(and|then|after(?:wards| that)?|also|plus)\b", re.I)
 
 SPLIT_PROMPT = (
     "Split the user's request to a computer assistant into the parts a person would do one "
-    "after another. One part per line, in order, no numbering, no extra text. Make each part "
+    "after another. One part per line, in order, no numbering, no headings, no extra text; "
+    "every line is an action (starts with a verb) taken from the request, nothing added. "
+    "Make each part "
     "self-contained: replace 'it'/'there'/'that' with what they mean (an app, a window, a "
     "file), say which app or window it happens in, and keep the user's exact words for text to "
     "type or send. Use the open windows and installed apps listed to name the right app (fix "
     "misheard names: 'cloud' is probably 'Claude' when Claude is installed). If the request is "
-    "really one action, output it unchanged on one line."
+    "really one action, output it unchanged on one line. Never drop any part of the request.\n"
+    "Example: 'open Chrome and go to wikipedia.org' ->\nOpen Google Chrome\n"
+    "In Google Chrome, go to wikipedia.org"
 )
 
 
@@ -228,6 +232,7 @@ class Agent:
         self.replay_poll_ms = replay_poll_ms  # replay settles faster: the steps are known
         self._last_frame: Image | None = None
         self._apps_cache: tuple[float, list[str]] | None = None
+        self._unverified_focus: str | None = None
         self.split = split  # split "do X and then Y" into parts, each run on its own
         self.notes = notes if notes is not None else AppNotes()
         self.executor = Executor(
@@ -378,10 +383,16 @@ class Agent:
                 why = f"{why}; by mouse: {why2}"
             return False, why
         finally:
-            if not await self._target_focused():
+            if self._unverified_focus == name:
+                self._unverified_focus = None  # came forward, the app just reports no focus
+                if hasattr(self.executor.desktop, "target"):
+                    self.executor.desktop.target = name
+                    self.executor.desktop.allow_unknown = True
+            elif not await self._target_focused():
                 self.target_window = prev
             elif hasattr(self.executor.desktop, "target"):
                 self.executor.desktop.target = name  # the focus guard follows the switch
+                self.executor.desktop.allow_unknown = False
 
     async def _focus_by_mouse(self, name: str) -> tuple[bool, str]:
         """Like a person: open the window overview (super), find the window's thumbnail on
@@ -459,6 +470,9 @@ class Agent:
                             await self.desktop.key("Escape")  # never leave it open
                     return False, f"overview did not open (focus {await self._focused_title()!r})"
                 await asyncio.sleep(0.1)
+            ov = None
+            with contextlib.suppress(Exception):
+                ov = await self.desktop.screenshot(window_only=False, max_width=320)
             await self.desktop.type(name.split(" - ")[0][:40])
             await asyncio.sleep(wait)  # search results appear
             await self.desktop.key("Return")
@@ -467,6 +481,14 @@ class Agent:
                 await asyncio.sleep(0.1)
                 if await self._target_focused():
                     return True, "focused"
+                # Some apps (Chrome, Electron) report no focus at all. No focused window + the
+                # overview gone from the screen = the window came forward.
+                if ov is not None and await self._focused() is None:
+                    with contextlib.suppress(Exception):
+                        cur = await self.desktop.screenshot(window_only=False, max_width=320)
+                        if cur.differs(ov, tol=8.0):
+                            self._unverified_focus = name
+                            return True, "focused (the overview closed on it)"
             if (await self._focused_title() or "") in ("Main stage", ""):
                 await self.desktop.key("Escape")
         except Exception as e:  # noqa: BLE001
@@ -564,48 +586,100 @@ class Agent:
         await self._emit("finished", ok=res.ok, say=res.say, error=res.error, route=res.route)
         return res
 
-    async def _split(self, command: str) -> list[str]:
-        """A request with several parts, as self-contained parts in order ("open Claude and tell
-        it hi" -> "Open Claude", "In Claude, type hi and send it"). One part = no split."""
+    async def _split(self, command: str) -> AsyncIterator[str]:
+        """The parts of a request with several, self-contained and in order, streamed: the
+        first part can start while the rest is still being written ("open Claude and tell it
+        hi" -> "Open Claude", "In Claude, type hi and send it"). One part = the request."""
         if not self.split or not _JOINER.search(command):
-            return [command]
+            yield command
+            return
         apps = await self._apps_note()
         wins = await self._windows_note()
         msgs = [{"role": "system", "content": "\n".join([SPLIT_PROMPT, *apps])},
                 {"role": "user", "content": "\n".join(wins) + f"\n\nREQUEST: {command}"}]
+        n, buf = 0, ""
+
+        def clean(line: str) -> str:
+            line = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip()
+            # a bare place ("In Claude", "Chrome:") is a heading, not something to do
+            heading = re.fullmatch(r"(?i)(?:in|on|at)\s+\S+(?:\s+\S+)?:?|[^:]{1,40}:", line)
+            return "" if heading else line
+
         try:
-            out = await asyncio.wait_for(self.planner_llm.complete(msgs, max_tokens=160), 5.0)
-        except Exception:  # noqa: BLE001 - no split: plan the whole request at once
-            return [command]
-        parts = [re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", ln).strip() for ln in out.splitlines()]
-        parts = [p for p in parts if p][:6]
-        return parts or [command]
+            gen = self.planner_llm.stream(msgs, 160)
+            try:
+                async with asyncio.timeout(6.0):
+                    async for chunk in gen:
+                        buf += chunk
+                        while "\n" in buf:
+                            line, buf = buf.split("\n", 1)
+                            if clean(line) and n < 6:
+                                n += 1
+                                yield clean(line)
+            finally:
+                await gen.aclose()
+        except Exception:  # noqa: BLE001 - no split: the whole request as one part
+            if n == 0:
+                yield command
+            return
+        if clean(buf) and n < 6:
+            n += 1
+            yield clean(buf)
+        if n == 0:
+            yield command
 
     async def _run_parts(self, goal: str, res: RunResult, t_start: float) -> None:
         """Run each part of the request on its own, in order: a simple part ("open Claude")
-        takes the instant path, the next gets a plan of its own on the screen it left."""
+        takes the instant path, the next gets a plan of its own on the screen it left. The
+        parts stream in; the first one starts at once."""
         command, _, context = goal.partition("\n")
-        parts = await self._split(command)
-        if len(parts) <= 1:
+        if not self.split or not _JOINER.search(command):
             await self._run(goal, res, t_start)
             return
-        await self._emit("split", parts=parts)
-        says = []
-        for i, part in enumerate(parts, 1):
-            sub = RunResult(ok=False)
-            sub.timings_ms = res.timings_ms
-            note = (f"(This is part {i} of {len(parts)} of the user's request {command!r}; "
-                    "the earlier parts are done.)")
-            await self._run("\n".join(x for x in (part, note, context) if x), sub, t_start)
-            res.steps += sub.steps
-            res.replans += sub.replans
-            res.route, res.needs_user = sub.route, sub.needs_user
-            if not sub.ok:
-                res.ok, res.error, res.say = False, sub.error, sub.say
-                return
-            if sub.say and sub.say != "Done.":
-                says.append(sub.say)
-        res.ok, res.say = True, says[-1] if says else "Done."
+        q: asyncio.Queue = asyncio.Queue()
+
+        async def produce() -> None:
+            try:
+                async for part in self._split(command):
+                    await q.put(part)
+            finally:
+                await q.put(None)
+
+        task = asyncio.create_task(produce())
+        try:
+            parts: list[str] = []
+            says: list[str] = []
+            nxt = await q.get()
+            while True:
+                part, nxt = nxt, None
+                if part is None:
+                    break
+                if not parts:  # one line back = no split: run the request exactly as said
+                    nxt = await q.get()
+                    if nxt is None:
+                        await self._run(goal, res, t_start)
+                        return
+                parts.append(part)
+                await self._emit("split", part=part, n=len(parts))
+                sub = RunResult(ok=False)
+                sub.timings_ms = res.timings_ms
+                note = (f"(This is one part of the user's request {command!r}; "
+                        "the parts before it are done.)")
+                await self._run("\n".join(x for x in (part, note, context) if x), sub, t_start)
+                res.steps += sub.steps
+                res.replans += sub.replans
+                res.route, res.needs_user = sub.route, sub.needs_user
+                if not sub.ok:
+                    res.ok, res.error, res.say = False, sub.error, sub.say
+                    return
+                if sub.say and sub.say != "Done.":
+                    says.append(sub.say)
+                if nxt is None:
+                    nxt = await q.get()
+            res.ok, res.say = True, says[-1] if says else "Done."
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def _lip(self, state: str) -> None:
         if self.overlay is not None:

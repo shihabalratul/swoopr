@@ -655,7 +655,10 @@ class CulDesktop:
     async def launch(self, app: str, *, wait_window: float = 10.0) -> ActionResult:
         from swoopr.desktop import launch as launcher
 
-        return await launcher.launch_and_wait(app, self.windows, wait_window)
+        async def frame():
+            return await self.screenshot(window_only=False, max_width=320)
+
+        return await launcher.launch_and_wait(app, self.windows, wait_window, frame)
 
     async def open(self, uri: str) -> ActionResult:
         from swoopr.desktop import launch as launcher

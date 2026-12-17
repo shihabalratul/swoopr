@@ -53,6 +53,10 @@ class FocusGuard:
     def __init__(self, desktop: Any, target: str):
         self._d = desktop
         self.target = target
+        # Set by the agent right after it brought ``target`` forward itself, for apps that
+        # report no focus at all (Chrome, Electron): "nothing focused" is then accepted; a
+        # different window in front is still refused.
+        self.allow_unknown = False
 
     async def _focused(self) -> dict | None:
         try:
@@ -64,6 +68,8 @@ class FocusGuard:
     async def _check(self) -> ActionResult | None:
         fw = await self._focused()
         if fw is not None and _matches(fw.get("title"), fw.get("app_id"), self.target):
+            return None
+        if fw is None and self.allow_unknown:
             return None
         who = f"{fw.get('title')!r} ({fw.get('app_id')})" if fw else "unknown"
         return ActionResult(

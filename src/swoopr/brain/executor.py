@@ -37,6 +37,7 @@ REASON_NEEDS_PIXELS = ("element position unknown here (window-relative bounds): 
                        "pixel x,y from the screenshot")
 
 
+_SELF_CHECKED = {"focus", "launch", "open"}
 _NATIVE = ("click", "press", "toggle", "activate", "jump", "open")
 
 
@@ -272,6 +273,10 @@ class Executor:
         if step.do == "launch":
             return await d.launch(step.app or step.text or "")
         if step.do == "open":
+            if step.app and step.uri:  # "in Chrome": that app, not the default handler
+                from swoopr.desktop.launch import open_uri_with
+
+                return await asyncio.to_thread(open_uri_with, step.app, step.uri)
             return await d.open(step.uri or step.text or "")
         if step.do in {"shortcut", "key"}:
             return await d.key(step.keys or step.text or "", observe=True)
@@ -496,7 +501,9 @@ class Executor:
             return await self._run_one(step, snap)
         before = await self._frame()
         r = await self._run_one(step, snap)
-        if r.ok and not await self._unchanged(before):
+        # focus/launch/open check their own result (a window already in front, a page still
+        # loading: an unchanged screen says nothing there); other steps get a moment to show.
+        if r.ok and (step.do in _SELF_CHECKED or not await self._unchanged(before, 1.5)):
             return r
         why = r.detail if not r.ok else "nothing changed on screen"
         for alt in step.alt:
@@ -504,7 +511,7 @@ class Executor:
             print(f"  step {step.id}: {step.do} -> {why}; other way: {alt.do}", flush=True)
             before = await self._frame()
             r = await self._run_one(alt, None)
-            if r.ok and not await self._unchanged(before):
+            if r.ok and (alt.do in _SELF_CHECKED or not await self._unchanged(before, 1.5)):
                 return r
             why = r.detail if not r.ok else "nothing changed on screen"
         return r if not r.ok else self._fail(step, f"no way worked ({why})", "", {})
@@ -547,7 +554,8 @@ class Executor:
         while time.perf_counter() - t0 < settle_s:
             await asyncio.sleep(0.12)
             now = await self._frame()
-            if now is not None and now.differs(before):
+            # small changes count here (a highlighted address bar, a caret moving to a field)
+            if now is not None and now.differs(before, tol=0.4):
                 return False
         return True
 

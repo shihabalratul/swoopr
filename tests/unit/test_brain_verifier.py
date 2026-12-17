@@ -113,3 +113,19 @@ def test_value_text_newly_appeared_in_changed_element():
     assert evaluate(Cond(value={"e1": "clicked"}), after) == []  # label content = name
     assert evaluate(Cond(value={"e2": "clicked"}), after, before) == []  # appeared in e1
     assert evaluate(Cond(value={"e2": "clicked"}), after, after)  # nothing changed -> fails
+
+
+def test_redrawn_ids_do_not_fail_value_checks():
+    before = snap()
+    after = snap(elements=[Element("e9", "button", "CPU 12% (sorted)"),
+                           Element("e8", "list-item", "report.pdf")])
+    # the header got a new id after re-sorting: its text is still there -> holds
+    assert evaluate(Cond(value={"e3": "cpu"}), after, before) == []
+    # text gone too, but the screen changed: inconclusive, not a failure
+    assert evaluate(Cond(value={"e3": "zzz"}), after, before) == []
+    # nothing changed and the element is gone: a real failure
+    assert evaluate(Cond(value={"e7": "zzz"}), before, before)
+
+
+def test_focus_check_skipped_when_app_reports_no_focus():
+    assert evaluate(Cond(focus="e2"), snap(focused=None)) == []

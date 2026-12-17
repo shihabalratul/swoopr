@@ -90,7 +90,8 @@ def evaluate(
             ok = cond.window.lower() in (snap.window or "").lower()
         if not ok:
             bad.append(f'window ~ /{cond.window}/ (got "{snap.window}")')
-    if cond.focus is not None and snap.focused != cond.focus:
+    # Many apps never report focus (None): that says nothing about whether the step worked.
+    if cond.focus is not None and snap.focused is not None and snap.focused != cond.focus:
         bad.append(f"focus {cond.focus} (got {snap.focused})")
     if cond.exists is not None and not find_matching(cond.exists, snap):
         bad.append(f"exists {cond.exists}")
@@ -101,6 +102,13 @@ def evaluate(
             e = snap.get(eid)
             have = (e.text or e.name or "") if e else None
             if have is None:
+                # Ids are not stable when a list re-sorts or a view redraws: look for the text
+                # anywhere, and if the screen changed the check is inconclusive, not failed.
+                w = want.lower()
+                if any(w in f"{x.name or ''} {x.text or ''}".lower() for x in snap.elements):
+                    continue
+                if before is not None and _fingerprint(snap) != _fingerprint(before):
+                    continue
                 bad.append(f"value {eid}: element missing")
             elif want.lower() not in have.lower():
                 if _appeared_elsewhere(want, snap, before, acted):

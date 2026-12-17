@@ -57,3 +57,26 @@ async def test_complete_slow_primary():
     h = HedgedLLM(Fake(1.0, "pp"), Fake(0.01, "bb"), after_s=0.05)
     assert await h.complete([]) == "bb"
     assert h.ledger is not None  # attributes of the primary pass through
+
+
+@pytest.mark.asyncio
+async def test_guard_accepts_unknown_focus_only_when_allowed():
+    from swoopr.desktop.guard import FocusGuard
+
+    class D:
+        focused = None
+
+        async def windows(self):
+            return [{"title": "Other", "focused": self.focused == "Other"}]
+
+        async def type(self, text):
+            from swoopr.types import ActionResult
+            return ActionResult(True, "typed")
+
+    d = D()
+    g = FocusGuard(d, "Chrome")
+    assert not (await g.type("x")).ok  # nothing focused, not allowed
+    g.allow_unknown = True
+    assert (await g.type("x")).ok
+    d.focused = "Other"  # another window in front: always refused
+    assert not (await g.type("x")).ok

@@ -35,14 +35,26 @@ anything you can use yourself. Nothing is written for one particular app.
   "click the address bar", "type the address", "press Enter". The first step starts as soon as
   it arrives, and planning already begins while Swoopr is still deciding whether you were talking
   to it.
+- A request with several parts ("open Chrome, go to wikipedia.org and search for Linux") is
+  first split into small parts done one after another, each on the screen the last one left.
+  The first part starts while the rest is still being split, and a simple part ("open Chrome")
+  happens at once without the planner.
+- The planner knows which windows are open and which apps are installed (and what they are
+  for), so "open a 3D design app" or "tell Claude hi" go straight to the right one.
 - After each step Swoopr checks the screen. Only when something looks wrong does it ask the
   planner again.
+- The parts of each request that never change (the instructions, the list of apps) come first,
+  so the model provider can serve them from its cache: cheaper and quicker.
+- Model providers are sometimes slow for a few minutes. With a backup model set, Swoopr also
+  asks the backup when the main model has not started answering after about a second, and uses
+  whichever answers first.
 - Simple commands (open an app or a website, scroll, go back) skip the model entirely and happen
   at once.
 - Swoopr remembers your last few requests, so "now send it" or "not that one" make sense.
 - If you pause mid-sentence ("go to the..."), Swoopr waits for the rest instead of acting on
   half a sentence. A correction while it works ("no, the other one") changes the current task;
-  a new request ("also open my mail") waits until the current one is done.
+  a new request ("also open my mail") waits until the current one is done, and "okay" or "yes"
+  while it works changes nothing.
 
 ## Remember and replay
 
