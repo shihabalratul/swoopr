@@ -173,7 +173,9 @@ class VoiceInput:
             done.set()
 
         # 0.4 s minimum: breathing, clicks and room noise are not commands
-        lis = Listener(self.engine, on_speech_start=started.set, on_final=final, min_speech_ms=400)
+        lis = Listener(self.engine, on_speech_start=started.set, on_final=final, min_speech_ms=400,
+                       min_silence_ms=400)  # end of a sentence after 0.4 s of quiet (was 0.6)
+        self.listener = lis
         mic = Microphone(self.device)
         mic.start()
         t0 = time.monotonic()
@@ -276,7 +278,6 @@ class SwooprApp:
             await self._lip("listen")
             asyncio.ensure_future(self.agent.warm())  # reopen idle streams meanwhile
             while not self._cancel.is_set():
-                t0 = time.perf_counter()
                 text = await self.voice.listen_once(start_timeout=3600, max_s=60,
                                                     cancel=self._cancel)
                 stamp = time.strftime("%H:%M:%S")
@@ -311,9 +312,15 @@ class SwooprApp:
                 elif _is_nav(text):  # "scroll down a little", "go back": obviously for Swoopr
                     ok = True
                 else:
+                    td = time.perf_counter()
                     ok = await is_for_swoopr(self.decider, text, self.recent, self.state())
-                print(f"[{stamp}] heard {text!r} ({(time.perf_counter() - t0) * 1000:.0f} ms)"
-                      f" -> {'command' if ok else 'ignored'}", flush=True)
+                    self.t_decide = (time.perf_counter() - td) * 1000
+                stt = getattr(getattr(self.voice, "listener", None), "last_final_latency_ms", None)
+                print(f"[{stamp}] heard {text!r} (speech->text {stt or 0:.0f} ms, decide "
+                      f"{getattr(self, 't_decide', 0):.0f} ms) -> "
+                      f"{'command' if ok else 'ignored'}", flush=True)
+                self.t_decide = 0.0
+                self.t_heard = time.perf_counter()
                 if not ok:
                     continue
                 goal = self.with_context(text)
@@ -343,6 +350,10 @@ class SwooprApp:
         self.working = goal
         try:
             res = await self.agent.run(goal)
+            tm = getattr(res, "timings_ms", None) or {}
+            since = time.perf_counter() - getattr(self, "t_heard", time.perf_counter())
+            print(f"  timings: first plan step {tm.get('plan_first_step', 0):.0f} ms, total "
+                  f"{tm.get('total', 0):.0f} ms, heard->done {since * 1000:.0f} ms", flush=True)
             print(f"  {'done' if res.ok else 'FAILED'}: {res.say or res.error or ''}", flush=True)
             self.last = (goal, res.ok, (res.say or res.error or "")[:120], time.monotonic())
             outcome = (res.say or res.error or "")[:160]
