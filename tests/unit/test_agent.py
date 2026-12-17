@@ -278,3 +278,40 @@ async def test_planner_repeating_a_finished_type_step_is_not_typed_twice(tmp_pat
     res = await Agent(d, llm, llm, replay=ReplayCache(tmp_path / "r.json"),
                       vision=False).run("search super")
     assert res.ok and [c for c in d.calls if c[0] == "type"] == [d.calls[0]]
+
+
+def test_scroll_and_navigation_need_no_model_and_amounts_mean_something():
+    from swoopr.agent import parse_direct
+
+    little, slow, up = (parse_direct("Can you scroll down a little bit?"),
+                        parse_direct("Okay, just slowly scroll down."),
+                        parse_direct("Now scroll up. A little."))
+    assert (little.do, little.text) == ("scroll", "6")
+    assert slow.keys == "slow" and int(slow.text) > int(little.text)
+    assert up.text == "-6"
+    assert parse_direct("go back").keys == "alt+Left"
+    assert parse_direct("scroll down and click the first link") is None
+
+
+async def test_slow_scroll_goes_notch_by_notch(monkeypatch):
+    from test_brain_support import FakeDesk
+
+    import swoopr.brain.executor as exm
+    from swoopr.brain.executor import Executor
+    from swoopr.types import Step
+
+    async def no_sleep(_):
+        pass
+
+    monkeypatch.setattr(exm.asyncio, "sleep", no_sleep)
+    d = FakeDesk([])
+    calls = []
+
+    async def scroll(target, dy, observe=False, **k):
+        calls.append(dy)
+        from swoopr.types import ActionResult
+        return ActionResult(True, "")
+
+    d.scroll = scroll
+    r = await Executor(d, None).run_step(Step(id=1, do="scroll", text="12", keys="slow"))
+    assert r.ok and calls == [3, 3, 3, 3]

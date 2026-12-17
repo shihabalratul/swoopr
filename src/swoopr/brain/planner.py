@@ -46,6 +46,7 @@ risk: "high" for send/delete/pay/submit/purchase/install or anything irreversibl
 RULES
 - Use only element ids shown in the screen tree, or ids stable across steps (ids are derived from role+name).
 - Prefer keyboard shortcuts and direct actions over many clicks. Never invent ids.
+- Never click unless the goal needs that click; to scroll, use scroll (no click first).
 - To open a website: {"do":"open","uri":"https://..."} (the user's default browser) unless the
   user names a browser; inside an open browser window: shortcut ctrl+l, type the address, Return.
 - Never type secrets. Never type text the user did not ask for.

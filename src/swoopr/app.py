@@ -41,6 +41,12 @@ ADDRESSEE_PROMPT = (
 )
 
 
+def _is_nav(text: str) -> bool:
+    from swoopr.agent import parse_scroll
+
+    return parse_scroll(text) is not None
+
+
 def socket_path() -> Path:
     base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/swoopr-{os.getuid()}"
     return Path(base) / "swoopr.sock"
@@ -192,6 +198,8 @@ class SwooprApp:
                 if named:  # "Swoopr, ..." is always for Swoopr
                     text = text[named.end():].strip() or text
                     ok = bool(text)
+                elif _is_nav(text):  # "scroll down a little", "go back": obviously for Swoopr
+                    ok = True
                 else:
                     ok = await is_for_swoopr(self.decider, text, self.recent, self.state())
                 print(f"[{stamp}] heard {text!r} ({(time.perf_counter() - t0) * 1000:.0f} ms)"

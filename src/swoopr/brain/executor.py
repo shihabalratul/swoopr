@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import inspect
 import os
@@ -276,6 +277,14 @@ class Executor:
                 dy = int(step.text) if step.text else 5
             except ValueError:
                 dy = 5
+            if step.keys == "slow":  # "scroll slowly": notch by notch, like a person reading
+                r = ActionResult(ok=True, detail="")
+                for _ in range(max(1, abs(dy) // 3)):
+                    r = await d.scroll(step.target, 3 if dy > 0 else -3, observe=False)
+                    if not r.ok:
+                        return r
+                    await asyncio.sleep(0.18)
+                return r
             return await d.scroll(step.target, dy, observe=True)
         return ActionResult(ok=True, detail=step.text or "")  # wait_for / ask / say
 

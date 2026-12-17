@@ -74,8 +74,45 @@ _URL_RE = re.compile(
 )
 
 
+_LEAD = re.compile(r"^(?:(?:ok(?:ay)?|now|so|and|just|please|can you|could you|swoopr)"
+                   r"[\s,.!]+)+", re.I)
+_SCROLL_RE = re.compile(r"^(?:(slowly)\s+)?scroll\s+(up|down)\b(.*)$", re.I)
+_NAV = {"go back": "alt+Left", "back": "alt+Left", "go forward": "alt+Right",
+        "page down": "Page_Down", "page up": "Page_Up", "scroll to the top": "ctrl+Home",
+        "scroll to the bottom": "ctrl+End", "go to the top": "ctrl+Home",
+        "go to the bottom": "ctrl+End"}
+
+
+def parse_scroll(goal: str) -> Step | None:
+    """Universal scrolling/navigation needs no model: instant, and amounts mean something.
+    Amounts are text lines (one wheel notch ~ 3 lines)."""
+    g = _LEAD.sub("", goal.strip()).strip().rstrip(".!?").strip().lower()
+    if g in _NAV:
+        return Step(id=1, do="key", keys=_NAV[g])
+    m = _SCROLL_RE.match(g)
+    if not m:
+        return None
+    rest = m.group(3)
+    if re.search(r"\b(and|then|until|to find|click|open)\b", rest):
+        return None  # more than a scroll: let the planner handle it
+    slow = bool(m.group(1)) or "slow" in rest
+    if re.search(r"\b(little|bit|slightly|tiny|touch)\b", rest):
+        lines = 6
+    elif re.search(r"\b(lot|far|much|way down|way up)\b", rest):
+        lines = 45
+    elif "page" in rest:
+        lines = 24
+    else:
+        lines = 24 if slow else 12
+    return Step(id=1, do="scroll", text=str(lines if m.group(2) == "down" else -lines),
+                keys="slow" if slow else None)
+
+
 def parse_direct(goal: str) -> Step | None:
     """Goals that map to one launch/open/shortcut action need no model at all."""
+    nav = parse_scroll(goal)
+    if nav is not None:
+        return nav
     g = goal.strip()
     m = _PRESS_RE.match(g)
     if m:

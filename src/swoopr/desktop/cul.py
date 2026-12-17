@@ -68,6 +68,12 @@ class _State:
     window: str | None = None
 
 
+def _notches(lines: int) -> int:
+    """Scroll amounts are in text lines (positive = down); one wheel notch is ~3 lines."""
+    n = max(1, round(abs(lines) / 3))
+    return n if lines >= 0 else -n
+
+
 class CulDesktop:
     def __init__(self, bin_path: str | None = None, *, interactive_only: bool = True) -> None:
         self.bin_path = bin_path or find_cul_bin()
@@ -543,12 +549,12 @@ class CulDesktop:
         if at is not None and target is None and not relative and (
             ptr := await self._own_pointer()
         ) is not None:
-            return await self._ptr_do(ptr.scroll, int(at[0]), int(at[1]), dy * 5)
+            return await self._ptr_do(ptr.scroll, int(at[0]), int(at[1]), _notches(dy))
         if at is None and target is None and (ptr := await self._own_pointer()) is not None:
             # No point given: wheel where a person would, the middle of the screen.
             sw, sh = (getattr(self, "_shot", None) or {}).get("screen") or (0, 0)
             if sw and sh:
-                return await self._ptr_do(ptr.scroll, sw // 2, sh // 2, dy * 5)
+                return await self._ptr_do(ptr.scroll, sw // 2, sh // 2, _notches(dy))
         if at is not None and target is None:
             args["x"], args["y"] = int(at[0]), int(at[1])
             if relative:
