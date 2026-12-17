@@ -781,6 +781,10 @@ class Agent:
                                "complete answer {\"done\":true}, else plan the NEXT step"))
                 if step.do == "look":
                     return ("exhausted",) if vision else ("look",)
+                if step.do == "ask" and not vision and self.vision:
+                    # The tree may be from another app (apps without accessibility don't
+                    # report focus). Look at the real screen before bothering the user.
+                    return ("look",)
                 await self._emit("plan_step", step=step)
                 r = await self.executor.run_step(step, snap if use_snap else None)
                 use_snap = False

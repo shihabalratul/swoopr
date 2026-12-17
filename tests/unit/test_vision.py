@@ -415,3 +415,15 @@ def test_record_vision_rejects_targeted_or_failed_steps(tmp_path):
     assert rec and cache.lookup("g", "a") is None  # separate from tree recipes
     again = ReplayCache(tmp_path / "r.json").lookup("g", "a", vision=True)
     assert again.first_thumb == BLANK and again.size == (10, 10) and again.say == "hi"
+
+
+async def test_tree_planner_asking_the_user_first_looks_at_the_screen(tmp_path):
+    """The tree may be another app's: before asking the user, look at the real screen."""
+    srv = FakeServer()
+    srv.stream_scripts = [[line(id=1, do="ask", text="Which app has the + button?")],
+                          [line(id=2, do="click", x=10, y=10), line(done=True, say="pressed")]]
+    els = [el(f"e{i}", "button", f"B{i}") for i in range(4)]
+    d = FakeDesk(els)
+    d.shot = Image(b"\xff\xd8", 100, 100)
+    res = await make_agent(tmp_path, srv, d).run("press the + button")
+    assert res.ok and res.needs_user is None and ("click_xy", (10, 10), False, "left", 1) in d.calls
