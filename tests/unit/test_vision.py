@@ -281,6 +281,8 @@ async def test_done_with_actions_is_accepted_only_if_screen_changed(tmp_path):
     d.shot = Image(b"same", 100, 100)
     res = await make_agent(tmp_path, srv, d).run("click it")
     assert res.ok and res.timings_ms["vision_rounds"] == 2
+    second = str(srv.requests[1]["messages"][1]["content"])
+    assert "changed nothing on screen" in second  # the model learns to try another way
 
     srv2 = FakeServer()
     srv2.stream_scripts = [[line(id=1, do="click", x=5, y=5), line(done=True, say="ok")]]
@@ -448,3 +450,38 @@ async def test_done_without_acting_is_checked_on_the_screen(tmp_path):
     d.screenshot = screenshot
     res = await make_agent(tmp_path, srv, d).run("press the + button")
     assert res.ok and res.say == "pressed"
+
+
+async def test_switch_window_by_mouse_when_the_overview_search_fails(tmp_path, monkeypatch):
+    import swoopr.agent as agm
+    from swoopr.types import ActionResult
+
+    async def no_sleep(_):
+        pass
+
+    monkeypatch.setattr(agm.asyncio, "sleep", no_sleep)
+    srv = FakeServer()
+    srv.complete_texts = ['{"x": 50, "y": 25}']
+    did = []
+    state = {"focused": "Other"}
+
+    class D(FakeDesk):
+        async def key(self, combo, observe=False):
+            did.append(("key", combo))
+            return ActionResult(True, "")
+
+        async def click(self, target, **kw):
+            did.append(("click", target))
+            state["focused"] = "StudyWise"
+            return ActionResult(True, "")
+
+        async def windows(self):
+            return [{"title": state["focused"], "focused": True}]
+
+    d = D([], window="Other", app="x")
+    d.shot = Image(b"overview", 100, 50, coord_width=200, coord_height=100)
+    ag = make_agent(tmp_path, srv, d)
+    ag.target_window = "StudyWise"
+    ok, why = await ag._focus_by_mouse("StudyWise")
+    assert ok, why
+    assert did == [("key", "super"), ("click", (100, 50))]  # mapped to screen pixels

@@ -189,6 +189,7 @@ class Agent:
         vision_settle_poll_ms: float = 200,
         vision_settle_ms: int = 250,
         replay_tol: float = 3.0,
+        see_first: bool = False,
         replay_poll_ms: float = 60,
         overlay: Any = None,
     ):
@@ -204,6 +205,9 @@ class Agent:
         self.vision_planner = Planner(self.vision_llm, max_steps=vision_steps)
         self.vision_planner.vision_steps = vision_steps
         self.vision = vision
+        # Look at the screen in the FIRST call (with the element list), like a person: one call
+        # instead of a text round that ends in "look"/mismatch; a frame costs no extra latency.
+        self.see_first = see_first
         self.max_vision_rounds = max_vision_rounds
         self.vision_settle_ms = vision_settle_ms
         self.replay_tol = replay_tol
@@ -329,12 +333,57 @@ class Agent:
                 ok, why = await self._focus_via_overview(name, wait)
                 if ok:
                     return True, why
+            if self.vision:
+                ok, why2 = await self._focus_by_mouse(name)
+                if ok:
+                    return True, why2
+                why = f"{why}; by mouse: {why2}"
             return False, why
         finally:
             if not await self._target_focused():
                 self.target_window = prev
             elif hasattr(self.executor.desktop, "target"):
                 self.executor.desktop.target = name  # the focus guard follows the switch
+
+    async def _focus_by_mouse(self, name: str) -> tuple[bool, str]:
+        """Like a person: open the window overview (super), find the window's thumbnail on
+        screen and click it. One small vision call; works whatever the window's app is."""
+        import base64
+        import json as _json
+
+        d = self.desktop
+        try:
+            await d.key("super")
+            await asyncio.sleep(0.6)
+            img = await d.screenshot(window_only=False)
+            b64 = base64.b64encode(img.data).decode("ascii")
+            ask = (f"This screenshot ({img.width} x {img.height} px) shows the desktop's window "
+                   f"overview. Where is the window that belongs to {name!r} (by its title, app "
+                   "icon or content)? Answer only JSON: {\"x\":..,\"y\":..} = the centre of "
+                   "its thumbnail in this screenshot's pixels, or {\"none\":true}.")
+            out = await self.vision_llm.complete([{"role": "user", "content": [
+                {"type": "text", "text": ask},
+                {"type": "image_url", "image_url": {"url": f"data:{img.mime};base64,{b64}"}},
+            ]}], max_tokens=40)
+            m = re.search(r"\{.*\}", out or "", re.S)
+            pt = _json.loads(m.group(0)) if m else {}
+            if "x" not in pt or "y" not in pt:
+                await d.key("Escape")
+                return False, "its window is not in the overview"
+            x, y = img.to_coords(float(pt["x"]), float(pt["y"]))
+            await d.click((x, y))
+            for _ in range(20):
+                await asyncio.sleep(0.15)
+                if await self._target_focused():
+                    return True, f"clicked its thumbnail at ({x},{y})"
+            if (await self._focused_title() or "") in ("Main stage", ""):
+                await d.key("Escape")
+            return False, "clicked a thumbnail but the window did not come forward"
+        except Exception as e:  # noqa: BLE001
+            with contextlib.suppress(Exception):
+                if (await self._focused_title() or "") in ("Main stage", ""):
+                    await d.key("Escape")
+            return False, f"{type(e).__name__}: {e}"
 
     async def _focused(self) -> dict | None:
         try:
@@ -489,6 +538,7 @@ class Agent:
         ex.frame, ex.pixel_mode = None, False
         t = time.perf_counter()
         snap0 = await self._snapshot()
+        t_snap0 = time.perf_counter()
         tm["first_snapshot"] = (time.perf_counter() - t) * 1000
         ex.remember(snap0)
         app = snap0.app
@@ -561,11 +611,14 @@ class Agent:
         looked = False
         while True:
             t = time.perf_counter()
-            snap = await self._snapshot()
+            fresh = (rounds == 0 and not history and snap0.elements
+                     and time.perf_counter() - t_snap0 < 1.5)
+            snap = snap0 if fresh else await self._snapshot()  # nothing acted yet: reuse it
             tm["snapshot_plan"] = tm.get("snapshot_plan", 0.0) + (time.perf_counter() - t) * 1000
             ex.remember(snap)
-            if self.vision and needs_vision(snap):
-                await self._emit("route", route="vision", reason="sparse tree")
+            if self.vision and (needs_vision(snap) or self.see_first):
+                await self._emit("route", route="vision",
+                                 reason="sparse tree" if needs_vision(snap) else "see first")
                 await self._vision_loop(goal, snap, history, failure, res)
                 return
             await self._emit("route", route="plan", round=rounds, replans=res.replans)
@@ -715,7 +768,9 @@ class Agent:
                 tm["vision_rounds"] = float(n)
                 t = time.perf_counter()
                 try:
-                    img = await self._settled_frame(res)
+                    # first look: check stillness quickly (a page may still be loading)
+                    img = await self._settled_frame(
+                        res, poll_ms=80 if n == 1 and not history else None)
                 except NotImplementedError:
                     res.error = (
                         "this app exposes no accessibility tree; vision mode needs the "
@@ -741,7 +796,7 @@ class Agent:
                 if (kind == "done" and acted
                         and not await self._screen_changed(img, res)):
                     await self._emit("vision_unchanged", round=n)
-                    kind = "exhausted"
+                    kind = "unchanged"
                 if kind == "done":
                     res.ok, res.say = True, outcome[1]
                     if recordable and res.replans == 0 and first_img is not None:
@@ -750,6 +805,14 @@ class Agent:
                 if kind == "abort":
                     return
                 failure = None
+                if kind == "unchanged":  # tell the model, so it tries ANOTHER way
+                    res.replans += 1
+                    failure = Mismatch(step_id=acted[-1].step.id, reason=(
+                        "those steps changed nothing on screen: the goal is NOT done; do it "
+                        "another way (e.g. the mouse instead of a shortcut)"))
+                    if res.replans > self.max_replans:
+                        res.error = f"gave up after {self.max_replans} tries: nothing changed"
+                        return
                 if kind == "mismatch":
                     res.replans += 1
                     if res.replans > self.max_replans:
@@ -961,4 +1024,5 @@ def from_env(
     return Agent(
         desktop, planner, executor, confirm=confirm, on_event=on_event, window=window,
         vision_llm=vision, overlay=overlay,
+        see_first=os.environ.get("SWOOPR_SEE_FIRST", "1") != "0",
     )

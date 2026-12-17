@@ -31,6 +31,8 @@ def main() -> None:
     box.pack_start(tv, True, True, 0)
     win.connect("destroy", Gtk.main_quit)
     win.show_all()
+    if os.environ.get("SWOOPR_SCRATCH_FULLSCREEN"):
+        win.fullscreen()  # live vision tests: frames then show only this window
     entry.grab_focus()
     Gtk.main()
 
