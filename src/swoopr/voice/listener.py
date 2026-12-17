@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -56,12 +57,17 @@ class Listener:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.last_final_latency_ms: float | None = None  # end-of-speech -> text (engine.stop())
+        self.early_ms = 150  # pause length that starts an early transcription
+        self._early: concurrent.futures.Future | None = None
+        self.early_hits = 0
 
     def process(self, chunk) -> None:
         was_active = self.seg.active
         events = self.seg.process(chunk)
         if was_active:
             self.engine.feed(chunk)
+            if self.seg.active:  # not on the chunk that ends the sentence (counter reset)
+                self._early_check()
         for ev in events:
             if ev.kind == "start":
                 self._barged = False
@@ -84,12 +90,45 @@ class Listener:
             if self.on_barge_in:
                 self.on_barge_in()
 
+    def _early_check(self) -> None:
+        """Streaming for batch engines: at the first short pause, send what was said so far.
+        If the pause turns into the end of the sentence, that text is already (nearly) back;
+        if speech resumes, the early result is dropped."""
+        if self.engine.streaming or not hasattr(self.engine, "transcribe_prefix"):
+            return
+        silent_ms = self.seg._silence * CHUNK_MS
+        if silent_ms == 0:
+            self._early = None  # speaking again: any early result is stale
+            return
+        if self._early is None and silent_ms >= self.early_ms:
+            n = self.engine.snapshot_len()
+            fut: concurrent.futures.Future = concurrent.futures.Future()
+
+            def work() -> None:
+                try:
+                    fut.set_result(self.engine.transcribe_prefix(n))
+                except Exception as e:  # noqa: BLE001
+                    fut.set_exception(e)
+
+            threading.Thread(target=work, name="stt-early", daemon=True).start()
+            self._early = fut
+
     def _finish(self, duration_ms: int) -> None:
+        early, self._early = self._early, None
         if duration_ms - self.seg.min_silence_ms < self.min_speech_ms:
             self.engine.cancel()
             return
         t0 = time.perf_counter()
-        text = self.engine.stop()
+        text = None
+        if early is not None:
+            try:
+                text = early.result(timeout=20)
+                self.engine.cancel()
+                self.early_hits += 1
+            except Exception:  # noqa: BLE001
+                text = None
+        if text is None:
+            text = self.engine.stop()
         self.last_final_latency_ms = (time.perf_counter() - t0) * 1000
         if text and self.on_final:
             self.on_final(text)

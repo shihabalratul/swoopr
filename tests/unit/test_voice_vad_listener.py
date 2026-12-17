@@ -172,3 +172,13 @@ def test_silero_detects_real_speech_and_segments_it():
     seg = VadSegmenter(min_silence_ms=500)
     kinds = [e.kind for c in iter_chunks(audio, pad_silence_ms=1000) for e in seg.process(c)]
     assert kinds[0] == "start" and "end" in kinds
+
+
+def test_early_transcription_is_used_at_the_end_and_dropped_when_speech_resumes():
+    eng, L, finals, _ = mk()
+    # pause (6 chunks = 192 ms) -> early transcription starts; speech resumes -> dropped
+    run(L, [("s", 20), ("n", 6), ("s", 10), ("n", 12)])
+    assert finals == ["hello world"]
+    assert L.early_hits == 1  # the second pause's early result was used
+    # the used result covered all the speech (the stale first one did not count)
+    assert max(eng.sessions) >= 30 * CHUNK

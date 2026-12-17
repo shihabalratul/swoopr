@@ -65,6 +65,18 @@ class SpeechEngine:
         """Drop the current session without producing a final."""
         self._buf = []
 
+    # -- early transcription (batch engines) ---------------------------------
+    def snapshot_len(self) -> int:
+        return len(self._buf)
+
+    def transcribe_prefix(self, n: int) -> str:
+        """Transcribe the first ``n`` fed chunks (thread-safe read; used to start early)."""
+        import numpy as np
+
+        chunks = list(self._buf[:n])
+        audio = np.concatenate(chunks) if chunks else np.zeros(0, np.float32)
+        return self._transcribe(audio).strip() if audio.size else ""
+
     # -- one-shot --------------------------------------------------------
     def transcribe(self, audio: np.ndarray) -> str:
         self.start()

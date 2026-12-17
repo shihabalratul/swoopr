@@ -379,7 +379,8 @@ class SwooprApp:
                         spec.cancel()
                         await asyncio.gather(spec, return_exceptions=True)
                         self.agent.executor.gate = None
-                stt = getattr(getattr(self.voice, "listener", None), "last_final_latency_ms", None)
+                lis = getattr(self.voice, "listener", None)
+                stt = getattr(lis, "last_final_latency_ms", None)
                 print(f"[{stamp}] heard {text!r} (speech->text {stt or 0:.0f} ms, decide "
                       f"{getattr(self, 't_decide', 0):.0f} ms) -> "
                       f"{'command' if ok else 'ignored'}", flush=True)
