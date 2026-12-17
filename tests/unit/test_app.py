@@ -176,3 +176,32 @@ async def test_scroll_motion_runs_until_stopped_and_speed_changes():
     n = D.notches
     await asyncio.sleep(0.2)
     assert not m.active and D.notches == n
+
+
+async def test_new_task_while_busy_is_queued_not_interrupting():
+    class SlowAgent(FakeAgent):
+        async def run(self, goal):
+            self.goals.append(goal.split("\n")[0])
+            await asyncio.sleep(0.3)
+            return type("R", (), {"ok": True, "say": None, "error": None})()
+
+    class Kind(Decider):
+        async def complete(self, msgs, max_tokens=3):
+            if "busy with a task" in msgs[0]["content"]:
+                return "NEW"
+            return await super().complete(msgs, max_tokens)
+
+    class TimedVoice(FakeVoice):
+        async def listen_once(self, **kw):
+            await asyncio.sleep(0.05)
+            if not self.texts:
+                await asyncio.sleep(0.8)  # let the queue drain before stopping
+                return "stop listening"
+            return self.texts.pop(0)
+
+    ag = SlowAgent()
+    app = SwooprApp(ag, TimedVoice("open files", "open the music app"), FakeOverlay(),
+                    decider=Kind())
+    app.wake()
+    await app.task
+    assert ag.goals == ["open files", "open the music app"]  # both done, in order

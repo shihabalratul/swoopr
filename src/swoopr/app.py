@@ -39,6 +39,23 @@ ADDRESSEE_PROMPT = (
     "It is NOT for Swoopr when it is conversation with another person about something else, "
     "narration, song lyrics or filler. Answer with exactly one word: COMMAND or OTHER."
 )
+KIND_PROMPT = (
+    "Swoopr (a computer-operating assistant) is busy with a task. The user just said something "
+    "to it. Is it a CORRECTION of the current task (changes, stops or redirects it: 'no, keep "
+    "the description', 'not that one', 'stop') or a NEW task to do after it ('also open my "
+    "email', 'then play music')? Answer with exactly one word: CORRECTION or NEW."
+)
+
+
+async def task_kind(llm: Any, text: str, current: str) -> str:
+    """While busy: "correction" (interrupt and redo) or "new" (queue it). Errors -> correction."""
+    msgs = [{"role": "system", "content": KIND_PROMPT},
+            {"role": "user", "content": f"Current task: {current!r}\nUser now says: {text!r}"}]
+    try:
+        out = await asyncio.wait_for(llm.complete(msgs, max_tokens=3), 6.0)
+    except Exception:  # noqa: BLE001
+        return "correction"
+    return "new" if out.strip().upper().startswith("NEW") else "correction"
 
 
 _MOTION_START = re.compile(
@@ -219,7 +236,10 @@ class SwooprApp:
         self.overlay = overlay
         self.decider = decider if decider is not None else getattr(agent, "executor_llm", None)
         self.recent: list[str] = []
-        self.history: list[str] = []  # "user: ... -> done/failed: ..." for follow-ups
+        self.history: list[str] = []
+        self.queue: list[str] = []  # new tasks said while busy, run in order afterwards
+        self.next_run: asyncio.Task | None = None
+        self.active: asyncio.Task | None = None  # the task acting on screen right now
         self.last: tuple[str, bool, str, float] | None = None  # text, ok, outcome, when
         self.task: asyncio.Task | None = None
         self.working: str | None = None
@@ -342,8 +362,14 @@ class SwooprApp:
                 if not ok:
                     continue
                 goal = self.with_context(text)
-                if run is not None and not run.done():
-                    run.cancel()  # a correction / new instruction mid-task
+                if self.active is not None and not self.active.done():
+                    run = self.active
+                    current = self.working or current
+                    if await task_kind(self.decider, text, current or "") == "new":
+                        self.queue.append(text)  # done right after the current task
+                        print(f"  queued ({len(self.queue)} waiting): {text!r}", flush=True)
+                        continue
+                    run.cancel()  # a correction of the current task
                     await asyncio.gather(run, return_exceptions=True)
                     goal = f"Earlier request: {current}. The user now says: {text}"
                     print(f"  interrupted -> {goal!r}", flush=True)
@@ -362,9 +388,14 @@ class SwooprApp:
                 run.cancel()
                 await asyncio.gather(run, return_exceptions=True)
             self.motion.stop()
+            self.queue.clear()
+            for t in (self.active, self.next_run):
+                if t is not None and not t.done():
+                    t.cancel()
             await self._lip("idle")
 
     async def _run(self, goal: str) -> None:
+        self.active = asyncio.current_task()
         self.working = goal
         try:
             res = await self.agent.run(goal)
@@ -384,6 +415,11 @@ class SwooprApp:
                 self.agent.executor.gate = None
             if not self._cancel.is_set():
                 await self._lip("listen")
+                if self.queue:  # tasks said while this one ran: next one now
+                    nxt = self.queue.pop(0)
+                    print(f"  next from queue: {nxt!r}", flush=True)
+                    self.recent.append(nxt)
+                    self.next_run = asyncio.ensure_future(self._run(self.with_context(nxt)))
 
     async def confirm(self, question: str) -> bool:
         """Risky step: the executor already raised the confirm shelf; the session's listener
