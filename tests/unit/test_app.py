@@ -28,7 +28,7 @@ class Decider:
     async def complete(self, msgs, max_tokens=3):
         text = msgs[-1]["content"].split("LAST utterance: ")[-1]
         self.asked.append(text)
-        verbs = ("'open", "'delete", "'close the", "'create")
+        verbs = ("'open", "'delete", "'close the", "'create", "'update")
         return "COMMAND" if text.lower().startswith(verbs) else "OTHER"
 
 
