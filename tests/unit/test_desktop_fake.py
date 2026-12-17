@@ -67,3 +67,26 @@ async def test_fake_pixel_actions_and_screenshot_coords():
     d.screenshot_image = Image(b"x", 100, 50, coord_width=200, coord_height=100, window_relative=True)
     im = await d.screenshot()
     assert im.to_coords(10, 10) == (20, 20) and im.window_relative
+
+
+def test_host_apps_are_visible_from_a_container(tmp_path):
+    from swoopr.desktop.launch import host_apps, resolve_app
+
+    (tmp_path / "app.zen_browser.zen.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Zen Browser\nExec=/app/bin/zen %u\n"
+        "[Desktop Action new-window]\nName=New Window\n")
+    (tmp_path / "hidden.desktop").write_text("[Desktop Entry]\nType=Application\nName=X\n"
+                                             "NoDisplay=true\n")
+    apps = host_apps((str(tmp_path),))
+    assert [a["id"] for a in apps] == ["app.zen_browser.zen.desktop"] and apps[0]["host"]
+    assert resolve_app("Zen Browser", apps)["id"] == "app.zen_browser.zen.desktop"
+    assert resolve_app("zen", apps) is not None
+
+
+def test_open_x_only_launches_installed_apps(monkeypatch):
+    import swoopr.agent as ag
+
+    monkeypatch.setattr(ag, "_installed", lambda name: name.lower() == "files")
+    assert ag.parse_direct("open files").do == "launch"
+    assert ag.parse_direct("open GitHub here") is None
+    assert ag.parse_direct("open github.com").do == "open"

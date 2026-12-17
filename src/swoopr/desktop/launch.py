@@ -34,8 +34,58 @@ def _gio():
     return Gio
 
 
+HOST_APP_DIRS = (
+    "/run/host/usr/share/applications",
+    "/run/host/usr/local/share/applications",
+    "/run/host/var/lib/flatpak/exports/share/applications",
+)
+
+
+def in_container() -> bool:
+    return Path("/run/.containerenv").exists() or bool(os.environ.get("CONTAINER_ID"))
+
+
+def _read_desktop_file(path: Path) -> dict | None:
+    """Minimal .desktop reader: [Desktop Entry] Name/GenericName/Exec/NoDisplay/Hidden/Type."""
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return None
+    entry: dict[str, str] = {}
+    section = None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line
+            continue
+        if section != "[Desktop Entry]" or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        entry.setdefault(k.strip(), v.strip())
+    if entry.get("Type", "Application") != "Application":
+        return None
+    if entry.get("NoDisplay", "").lower() == "true" or entry.get("Hidden", "").lower() == "true":
+        return None
+    exe = (entry.get("Exec") or "").split()
+    return {"id": path.name, "name": entry.get("Name", ""), "generic": entry.get("GenericName", ""),
+            "exec": exe[0] if exe else "", "host": True}
+
+
+def host_apps(dirs: tuple[str, ...] = HOST_APP_DIRS) -> list[dict]:
+    """Apps installed on the HOST when Swoopr runs in a distrobox/toolbox container: the
+    container's own menu only lists its handful of apps (measured: 8, no Zen/Flatpaks)."""
+    out = []
+    for d in dirs:
+        for f in sorted(Path(d).glob("*.desktop")) if Path(d).is_dir() else []:
+            a = _read_desktop_file(f)
+            if a:
+                out.append(a)
+    return out
+
+
 def list_desktop_apps() -> list[dict]:
-    """[{id, name, exec, generic}] for every launchable desktop entry."""
+    """[{id, name, exec, generic, host?}] for every launchable desktop entry (host apps too when
+    running in a container)."""
     Gio = _gio()
     out = []
     for ai in Gio.AppInfo.get_all():
@@ -47,6 +97,9 @@ def list_desktop_apps() -> list[dict]:
             "generic": getattr(ai, "get_generic_name", lambda: None)() or "",
             "exec": ai.get_executable() or "",
         })
+    if in_container():
+        seen = {a["id"] for a in out}
+        out += [a for a in host_apps() if a["id"] not in seen]
     return out
 
 
@@ -67,6 +120,13 @@ def resolve_app(query: str, apps: list[dict] | None = None) -> dict | None:
     for a in apps:
         if a["name"].lower().startswith(q):
             return a
+    # "Zen Browser", "the Files app": drop generic words and try again
+    q2 = " ".join(w for w in q.split() if w not in {"the", "app", "application", "browser",
+                                                     "program", "window"})
+    if q2 and q2 != q:
+        for a in apps:
+            if a["name"].lower() == q2 or a["name"].lower().startswith(q2 + " "):
+                return a
     subs = [a for a in apps if q in a["name"].lower() or q in a["id"].lower()]
     if subs:
         return min(subs, key=lambda a: len(a["name"]))
@@ -96,6 +156,9 @@ def start_app(app: str) -> tuple[bool, str]:
         found = resolve_app(app)
     except Exception:  # noqa: BLE001 - gi missing
         found = None
+    if found and found.get("host"):  # installed on the host, Swoopr runs in a container
+        _spawn(["distrobox-host-exec", "gtk-launch", found["id"].removesuffix(".desktop")])
+        return True, f"{found['name']} ({found['id']}, host)"
     if found:
         ai = Gio.DesktopAppInfo.new(found["id"])
         if ai is not None:

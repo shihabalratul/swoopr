@@ -99,9 +99,18 @@ def parse_direct(goal: str) -> Step | None:
         if uri.startswith("www.") or re.match(r"^[\w-]+(\.[\w-]+)*\.[a-z]{2,}(/\S*)?$", uri, re.I):
             uri = "https://" + uri
         return Step(id=1, do="open", uri=uri)
-    if len(words) > 3:
-        return None
+    if len(words) > 3 or not _installed(arg):
+        return None  # "open GitHub here" is a task for the planner, not an app name
     return Step(id=1, do="launch", app=arg)
+
+
+def _installed(name: str) -> bool:
+    try:
+        from swoopr.desktop.launch import resolve_app
+
+        return resolve_app(name) is not None
+    except Exception:  # noqa: BLE001 - no GObject: keep the fast path
+        return True
 
 
 @dataclass
