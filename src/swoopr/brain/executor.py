@@ -16,6 +16,7 @@ from swoopr.brain.verifier import Verifier
 from swoopr.desktop.base import Desktop
 from swoopr.types import (
     DIRECT_ACTIONS,
+    HUMAN_ACTIONS,
     ActionResult,
     Cond,
     Element,
@@ -374,6 +375,50 @@ class Executor:
                 with contextlib.suppress(Exception):
                     await ov.lip("work")
 
+    async def _run_human(self, step: Step, snap: Snapshot | None) -> StepResult:
+        """Hover, press/release, middle/triple/long/side-button clicks, sideways scroll, key
+        down/up/hold, zoom and swipes: one generic path for any app."""
+        t: dict[str, float] = {}
+        x = y = x2 = y2 = None
+        needs_point = step.do not in {"key_down", "key_up", "hold_key", "swipe", "zoom"} or (
+            step.do == "zoom" and (step.x is not None or step.target))
+        if step.x is not None and step.y is not None:
+            f = self.frame
+            if f is None:
+                return self._fail(step, f"{step.do} at x/y but no screenshot was shown", "", t)
+            x, y = f.to_coords(step.x, step.y)
+            if f.window_relative and f.origin:
+                x, y = x + f.origin[0], y + f.origin[1]
+            if step.x2 is not None and step.y2 is not None:
+                x2, y2 = f.to_coords(step.x2, step.y2)
+        elif step.target and needs_point:
+            if snap is None:
+                snap = await (self.snapshot_fn() if self.snapshot_fn else self.desktop.snapshot())
+            el = snap.get(step.target) if snap else None
+            if el is None or el.bounds is None:
+                return self._fail(step, f"{REASON_MISSING}: {step.target}", "", t)
+            if not bounds_are_screen(self.desktop):
+                return self._fail(step, REASON_NEEDS_PIXELS, "", t)
+            x, y = el.bounds.center
+        elif needs_point:
+            return self._fail(step, f"{step.do} needs x,y (or a target)", "", t)
+        if step.risk == "high":
+            ok = await self._ask_confirm(f"{step.do} {step.keys or ''}".strip(), "high risk")
+            if not ok:
+                return self._fail(step, REASON_DECLINED, "", t)
+        fn = getattr(self.desktop, "human", None)
+        if fn is None:
+            return self._fail(step, f"{step.do} is not supported by this desktop backend", "", t)
+        t0 = time.perf_counter()
+        res = await fn(step.do, x=x, y=y, x2=x2, y2=y2, button=step.button or "left",
+                       count=step.count or 1, keys=step.keys, text=step.text,
+                       duration_ms=step.duration_ms, speed=step.speed)
+        t["act"] = (time.perf_counter() - t0) * 1000
+        if not res.ok:
+            return self._fail(step, f"action failed: {res.detail}", "", t)
+        self.last_ok_do = step.do
+        return StepResult(step=step, ok=True, detail=res.detail, timings_ms=t)
+
     async def _run_mark(self, step: Step, snap: Snapshot | None) -> StepResult:
         """Point something out on screen (Horizon marks). Harmless: no policy, no verify.
         Without an overlay it is a no-op that still succeeds (the voice reply carries on)."""
@@ -432,6 +477,8 @@ class Executor:
     async def run_step(self, step: Step, snap: Snapshot | None = None) -> StepResult:
         if step.do == "mark":
             return await self._run_mark(step, snap)
+        if step.do in HUMAN_ACTIONS or (step.do == "click" and step.keys and step.x is not None):
+            return await self._run_human(step, snap)  # incl. ctrl/shift+click at a point
         if self._is_pixel(step):
             return await self._run_pixel(step)
         t: dict[str, float] = {}

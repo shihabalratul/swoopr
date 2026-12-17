@@ -478,6 +478,80 @@ class CulDesktop:
         out["keyboard"] = (await self._own_keyboard()) is not None
         return out
 
+    async def human(self, op: str, *, x: int | None = None, y: int | None = None,
+                    x2: int | None = None, y2: int | None = None, button: str = "left",
+                    count: int = 1, keys: str | None = None, text: str | None = None,
+                    duration_ms: int | None = None, speed: str | None = None,
+                    observe: bool = False) -> ActionResult:
+        """Any primitive a person can do, on Swoopr's own virtual mouse/keyboard (screen
+        coordinate pixels). Touchpad gestures map to what they do on the desktop."""
+        ptr, kb = await self._own_pointer(), await self._own_keyboard()
+        secs = (duration_ms or 0) / 1000
+        glide_s = {"slow": 0.6, "fast": 0.08}.get(speed or "", 0.25)
+        try:
+            if op in ("click", "move", "hover", "mouse_down", "mouse_up", "middle_click",
+                      "triple_click", "long_press", "back_button", "forward_button",
+                      "hscroll") and ptr is None:
+                return ActionResult(False, "needs Swoopr's input permission (virtual mouse)")
+            if op in ("key_down", "key_up", "hold_key") and kb is None:
+                return ActionResult(False, "needs Swoopr's input permission (virtual keyboard)")
+            if op in ("move", "hover"):
+                await asyncio.to_thread(ptr.glide, x, y, glide_s)
+                if op == "hover":
+                    await asyncio.sleep(secs or 0.8)  # tooltips / hover menus appear
+            elif op in ("mouse_down", "mouse_up"):
+                if x is not None:
+                    await asyncio.to_thread(ptr.glide, x, y, glide_s)
+                await asyncio.to_thread(ptr.button, button, op == "mouse_down")
+            elif op in ("click", "middle_click", "triple_click", "back_button",
+                        "forward_button"):
+                btn = {"middle_click": "middle", "back_button": "back",
+                       "forward_button": "forward"}.get(op, button)
+                n = 3 if op == "triple_click" else max(1, count)
+                if keys and kb is not None:
+                    await asyncio.to_thread(kb.key_down, keys)  # e.g. ctrl+click
+                try:
+                    await asyncio.to_thread(ptr.click, x, y, btn, n)
+                finally:
+                    if keys and kb is not None:
+                        await asyncio.to_thread(kb.key_up, keys)
+            elif op == "long_press":
+                await asyncio.to_thread(ptr.glide, x, y, glide_s)
+                await asyncio.to_thread(ptr.button, button, True)
+                await asyncio.sleep(secs or 0.8)
+                await asyncio.to_thread(ptr.button, button, False)
+            elif op == "hscroll":
+                await asyncio.to_thread(ptr.hscroll, x, y, _notches(int(text or 6)))
+            elif op == "key_down":
+                await asyncio.to_thread(kb.key_down, keys)
+            elif op == "key_up":
+                await asyncio.to_thread(kb.key_up, keys)
+            elif op == "hold_key":
+                await asyncio.to_thread(kb.hold, keys, secs or 1.0)
+            elif op == "zoom":  # pinch: ctrl + wheel at the point (or ctrl +/- without one)
+                n = int(text or 1)
+                if ptr is not None and x is not None and kb is not None:
+                    await asyncio.to_thread(kb.key_down, "ctrl")
+                    try:
+                        await asyncio.to_thread(ptr.scroll, x, y, -n)  # wheel up = zoom in
+                    finally:
+                        await asyncio.to_thread(kb.key_up, "ctrl")
+                else:
+                    for _ in range(abs(n)):
+                        await self.key("ctrl+plus" if n > 0 else "ctrl+minus")
+            elif op == "swipe":  # multi-finger touchpad swipes = their desktop shortcuts
+                combo = {"up": "super", "down": "Escape", "left": "super+Page_Down",
+                         "right": "super+Page_Up", "back": "alt+Left",
+                         "forward": "alt+Right"}.get((text or "up").lower())
+                if combo is None:
+                    return ActionResult(False, f"unknown swipe {text!r}")
+                return await self.key(combo)
+            else:
+                return ActionResult(False, f"unknown action {op!r}")
+        except OSError as e:
+            return ActionResult(False, f"uinput: {e}", route="swoopr-uinput")
+        return ActionResult(True, "", route="swoopr-uinput")
+
     async def _own_keyboard(self):
         """Swoopr's uinput keyboard (works without compositor extensions); None -> CUL."""
         if os.environ.get("SWOOPR_KEYBOARD", "auto").lower() == "cul":

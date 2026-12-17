@@ -35,6 +35,11 @@ ACTIONS:
   scroll (target?, text = signed lines, positive = down)   set_value (target, text)
   look (re-capture the screen as a screenshot)   wait_for (expect only)   ask (text = question for the user)   say (text = message)
   mark (target, shape = box|circle|underline, text = 2-4 word label): show the user something ON SCREEN ("where is", "show me")
+MORE INPUT (any app; x,y like click, or target): move / hover (duration_ms) / mouse_down /
+  mouse_up (button) / middle_click / triple_click / long_press (duration_ms) / back_button /
+  forward_button / hscroll (text = signed lines, + = right) / zoom (text = +/- steps) /
+  swipe (text = up|down|left|right|back|forward) / key_down / key_up / hold_key (keys,
+  duration_ms). click with keys = modifier click ("keys":"ctrl"). speed: slow|normal|fast.
 launch, open and shortcut are direct actions: prefer them when they achieve the step.
 COND (all given fields must hold, checked locally after the step): {"window":"<regex on title>",
 "focus":"eXXXX","exists":"role ~ \\"name\\"" or an element id,"absent":"...",

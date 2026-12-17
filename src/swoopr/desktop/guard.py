@@ -17,7 +17,7 @@ from typing import Any
 
 from swoopr.types import ActionResult
 
-_INPUT = frozenset({"click", "type", "key", "set_value", "scroll", "drag"})
+_INPUT = frozenset({"click", "type", "key", "set_value", "scroll", "drag", "human"})
 
 
 class FocusGuardError(RuntimeError):

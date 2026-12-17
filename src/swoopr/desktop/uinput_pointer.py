@@ -34,7 +34,7 @@ EV_SYN, EV_KEY, EV_REL, EV_ABS = 0, 1, 2, 3
 SYN_REPORT = 0
 ABS_X, ABS_Y = 0, 1
 REL_HWHEEL, REL_WHEEL = 6, 8
-BTN = {"left": 0x110, "right": 0x111, "middle": 0x112}
+BTN = {"left": 0x110, "right": 0x111, "middle": 0x112, "back": 0x113, "forward": 0x114}
 INPUT_PROP_DIRECT = 1
 BUS_VIRTUAL = 0x06
 
@@ -94,6 +94,7 @@ class UinputPointer:
     # ------------------------------------------------------------------ actions
     def move(self, x: int, y: int) -> tuple[int, int]:
         x, y = self._clamp(x, y)
+        self._pos = (x, y)
         self._emit((EV_ABS, ABS_X, x), (EV_ABS, ABS_Y, y))
         return x, y
 
@@ -123,6 +124,32 @@ class UinputPointer:
                 self.move(sx + (ex - sx) * i // steps, sy + (ey - sy) * i // steps)
                 time.sleep(step_s)
             self._emit((EV_KEY, code, 0))
+
+    # -- primitives: every pointer action a person can do is built from these ------------
+    def button(self, name: str, down: bool) -> None:
+        """Press (down=True) or release one button: left/right/middle/back/forward."""
+        with self._lock:
+            self._emit((EV_KEY, BTN[name], 1 if down else 0))
+
+    def glide(self, x: int, y: int, duration_s: float = 0.25, steps: int = 20) -> tuple[int, int]:
+        """Move smoothly (a visible human-speed motion; hover menus follow the path)."""
+        with self._lock:
+            cx, cy = getattr(self, "_pos", (x, y))
+            ex, ey = self._clamp(x, y)
+            n = max(1, steps)
+            for i in range(1, n + 1):
+                self.move(cx + (ex - cx) * i // n, cy + (ey - cy) * i // n)
+                time.sleep(duration_s / n)
+            return ex, ey
+
+    def hscroll(self, x: int, y: int, dx: int) -> None:
+        """Positive ``dx`` scrolls right (wheel tilt notches)."""
+        with self._lock:
+            self.move(x, y)
+            time.sleep(0.015)
+            for _ in range(abs(dx)):
+                self._emit((EV_REL, REL_HWHEEL, 1 if dx > 0 else -1))
+                time.sleep(0.01)
 
     def scroll(self, x: int, y: int, dy: int) -> None:
         """Positive ``dy`` scrolls down (wheel clicks)."""

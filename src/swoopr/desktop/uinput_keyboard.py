@@ -121,6 +121,7 @@ class UinputKeyboard:
                  + _EVENT.pack(0, 0, EV_SYN, SYN_REPORT, 0))
 
     def type_text(self, text: str, *, gap_s: float = 0.004) -> None:
+        """``gap_s`` between characters: 0.004 = fast, ~0.08 = a person typing."""
         missing = sorted({c for c in text if c not in CHARS})
         if missing:
             raise KeyboardError(f"cannot type {''.join(missing)!r} with the US layout")
@@ -134,6 +135,25 @@ class UinputKeyboard:
                 if shift:
                     self._key(SHIFT, 0)
                 time.sleep(gap_s)
+
+    def key_down(self, combo: str) -> None:
+        with self._lock:
+            for c in combo_codes(combo):
+                self._key(c, 1)
+                time.sleep(0.008)
+
+    def key_up(self, combo: str) -> None:
+        with self._lock:
+            for c in reversed(combo_codes(combo)):
+                self._key(c, 0)
+
+    def hold(self, combo: str, seconds: float) -> None:
+        """Hold keys down (the desktop's own key repeat kicks in, e.g. Backspace, arrows)."""
+        self.key_down(combo)
+        try:
+            time.sleep(max(0.0, min(seconds, 10.0)))
+        finally:
+            self.key_up(combo)
 
     def press(self, combo: str) -> None:
         codes = combo_codes(combo)

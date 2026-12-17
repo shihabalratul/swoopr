@@ -143,7 +143,16 @@ Action = Literal[
     "look",  # take a screenshot and re-plan from it (vision mode)
     "wait_for", "ask", "say",
     "mark",  # draw on screen to point something out to the user (target or x,y)
+    # every other thing a person does with a mouse, touchpad and keyboard (see HUMAN_ACTIONS)
+    "move", "hover", "mouse_down", "mouse_up", "middle_click", "triple_click", "long_press",
+    "back_button", "forward_button", "hscroll", "key_down", "key_up", "hold_key", "zoom",
+    "swipe",
 ]
+HUMAN_ACTIONS = frozenset({
+    "move", "hover", "mouse_down", "mouse_up", "middle_click", "triple_click", "long_press",
+    "back_button", "forward_button", "hscroll", "key_down", "key_up", "hold_key", "zoom",
+    "swipe",
+})
 DIRECT_ACTIONS = frozenset({"launch", "open", "shortcut"})
 
 
@@ -172,6 +181,10 @@ class Step(BaseModel):
     x2: int | None = None
     y2: int | None = None
     shape: Literal["circle", "box", "arrow", "underline", "label"] | None = None  # for "mark"
+    button: Literal["left", "right", "middle", "back", "forward"] | None = None
+    count: int | None = None  # clicks / key taps
+    duration_ms: int | None = None  # hover, long press, hold, glide
+    speed: Literal["slow", "normal", "fast"] | None = None  # pointer motion, typing, scrolling
     pre: Cond | None = None
     expect: Cond | None = None
     risk: Literal["low", "medium", "high"] = "low"

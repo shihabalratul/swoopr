@@ -68,6 +68,11 @@ VISION_PROMPT = """VISION MODE: the tree above is empty or too sparse, so you ar
   {{"id":N,"do":"click","x":..,"y":..}} (also double_click / right_click)
   {{"id":N,"do":"drag","x":..,"y":..,"x2":..,"y2":..}}
   {{"id":N,"do":"mark","x":..,"y":..,"shape":"circle","text":"2-4 words"}} shows the user a spot
+MORE INPUT (any app; x,y like click, or target): move / hover (duration_ms) / mouse_down /
+  mouse_up (button) / middle_click / triple_click / long_press (duration_ms) / back_button /
+  forward_button / hscroll (text = signed lines, + = right) / zoom (text = +/- steps) /
+  swipe (text = up|down|left|right|back|forward) / key_down / key_up / hold_key (keys,
+  duration_ms). click with keys = modifier click ("keys":"ctrl"). speed: slow|normal|fast.
 Keyboard works as usual: key / shortcut / type (type with no target goes to the focused widget).
 Never click unless the goal needs that click. To scroll (no click first):
 {{"id":N,"do":"scroll","x":..,"y":..,"text":"6"}} (text = lines, 3 per wheel notch, a little = 6).
