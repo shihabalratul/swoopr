@@ -116,3 +116,26 @@ async def test_silence_and_chatter_do_nothing():
     app.wake()
     await app.task
     assert ag.goals == [] and ov.lips == ["listen", "idle"]
+
+
+async def test_a_correction_mid_task_stops_it_and_continues_with_context():
+    class SlowAgent(FakeAgent):
+        async def run(self, goal):
+            self.goals.append(goal)
+            if goal == "update the description":
+                await asyncio.sleep(5)  # still working when the correction comes
+            return type("R", (), {"ok": True, "say": None, "error": None})()
+
+    class TimedVoice(FakeVoice):
+        async def listen_once(self, **kw):
+            await asyncio.sleep(0.05)
+            return self.texts.pop(0) if self.texts else "stop listening"
+
+    ag = SlowAgent()
+    voice = TimedVoice("update the description", "Swoopr, no, keep it, update the topics")
+    app = SwooprApp(ag, voice, FakeOverlay(), decider=Decider())
+    app.wake()
+    await app.task
+    assert ag.goals[0] == "update the description"
+    assert ag.goals[1].startswith("Earlier request: update the description")
+    assert "update the topics" in ag.goals[1]

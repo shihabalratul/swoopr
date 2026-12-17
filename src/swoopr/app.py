@@ -127,6 +127,8 @@ class SwooprApp:
         self.recent: list[str] = []
         self.last: tuple[str, bool, str, float] | None = None  # text, ok, outcome, when
         self.task: asyncio.Task | None = None
+        self.working: str | None = None
+        self._answer: asyncio.Future | None = None
         self._cancel = threading.Event()
         agent.executor.confirm = self.confirm
         if overlay is not None:
@@ -134,6 +136,8 @@ class SwooprApp:
 
     def state(self) -> str:
         """What Swoopr is doing / just did, for the "is this for me?" decision."""
+        if self.working:
+            return f"working on {self.working!r} right now"
         if self.last is None:
             return "idle, listening for a command"
         text, ok, outcome, when = self.last
@@ -161,8 +165,11 @@ class SwooprApp:
         return "listening"
 
     async def session(self) -> None:
-        """Listening stays on until "stop listening" / the shortcut / a click on the lip. Every
-        sentence first goes to the small decision model; only commands reach the agent."""
+        """Listening stays on until "stop listening" / the shortcut / a click on the lip, also
+        WHILE a task runs: a command heard mid-task stops it and continues with the correction.
+        One listener only: a pending confirmation receives the next utterance instead."""
+        run: asyncio.Task | None = None
+        current: str | None = None
         try:
             await self._lip("listen")
             asyncio.ensure_future(self.agent.warm())  # reopen idle streams meanwhile
@@ -174,6 +181,9 @@ class SwooprApp:
                 if self._cancel.is_set():
                     break
                 if not text or not text.strip():
+                    continue
+                if self._answer is not None and not self._answer.done():
+                    self._answer.set_result(text)  # a risky step is waiting for yes/no
                     continue
                 if STOP.match(text):
                     print(f"[{stamp}] heard {text!r} -> stop listening", flush=True)
@@ -188,12 +198,15 @@ class SwooprApp:
                       f" -> {'command' if ok else 'ignored'}", flush=True)
                 if not ok:
                     continue
+                goal = text
+                if run is not None and not run.done():
+                    run.cancel()  # a correction / new instruction mid-task
+                    await asyncio.gather(run, return_exceptions=True)
+                    goal = f"Earlier request: {current}. The user now says: {text}"
+                    print(f"  interrupted -> {goal!r}", flush=True)
                 self.recent.append(text)
-                res = await self.agent.run(text)
-                print(f"  {'done' if res.ok else 'FAILED'}: {res.say or res.error or ''}",
-                      flush=True)
-                self.last = (text, res.ok, (res.say or res.error or "")[:120], time.monotonic())
-                await self._lip("listen")
+                current = goal
+                run = asyncio.ensure_future(self._run(goal))
         except asyncio.CancelledError:
             pass
         except Exception as e:  # noqa: BLE001 - the app must keep running
@@ -202,12 +215,34 @@ class SwooprApp:
             print(f"  error: {type(e).__name__}: {e}", flush=True)
             traceback.print_exc()
         finally:
+            if run is not None and not run.done():
+                run.cancel()
+                await asyncio.gather(run, return_exceptions=True)
             await self._lip("idle")
 
+    async def _run(self, goal: str) -> None:
+        self.working = goal
+        try:
+            res = await self.agent.run(goal)
+            print(f"  {'done' if res.ok else 'FAILED'}: {res.say or res.error or ''}", flush=True)
+            self.last = (goal, res.ok, (res.say or res.error or "")[:120], time.monotonic())
+        finally:
+            self.working = None
+            if not self._cancel.is_set():
+                await self._lip("listen")
+
     async def confirm(self, question: str) -> bool:
-        """Risky step: the executor already raised the confirm shelf; wait for a spoken yes."""
+        """Risky step: the executor already raised the confirm shelf; the session's listener
+        hands the next utterance here. Silence for 10 s or anything but yes = no."""
         print(f"  confirm? {question}", flush=True)
-        text = await self.voice.listen_once(start_timeout=8.0, max_s=10.0, cancel=self._cancel)
+        loop = asyncio.get_running_loop()
+        self._answer = loop.create_future()
+        try:
+            text = await asyncio.wait_for(self._answer, 10.0)
+        except asyncio.TimeoutError:
+            text = None
+        finally:
+            self._answer = None
         ok = is_yes(text)
         print(f"  heard {text!r} -> {'yes' if ok else 'no'}", flush=True)
         return ok
