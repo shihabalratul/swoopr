@@ -43,6 +43,10 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]
 
+[tool.ruff.lint.per-file-ignores]
+# measurement scripts: compact, run by hand, path setup before imports
+"tests/results/scripts/*" = ["E402", "E501", "B023", "ASYNC230", "SIM115"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers -m 'not desktop and not live_llm and not slow'"

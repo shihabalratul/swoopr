@@ -7,6 +7,7 @@ Each page says what was measured, on which machine, and how to run the same test
 |---|---|
 | [speech-recognition.md](speech-recognition.md) | Speech-to-text models: accuracy on real spoken commands, speed, cost; cloud and on-device |
 | [decision-model.md](decision-model.md) | The step that decides whether something you said was meant for Swoopr |
+| [next-step-planning.md](next-step-planning.md) | Which model picks the next action fastest and most accurately; thinking; speculation |
 
 The scripts are in [scripts/](scripts/). Run them from the repository root.
 
