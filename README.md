@@ -115,8 +115,8 @@ Every setting lives in `~/.config/swoopr/.env` (or `.env` in the working directo
 | Setting | What it does | Default |
 |---|---|---|
 | `SWOOPR_STT_PREFER` | `local` (offline, Moonshine), `cloud` (more accurate), `auto` | `auto` |
-| `SWOOPR_STT_MODEL` | Cloud speech model | `mistralai/voxtral-small-24b-2507` via OpenRouter |
-| `SWOOPR_STT_MODE`, `SWOOPR_STT_BASE_URL`, `SWOOPR_STT_API_KEY` | Use any transcription API (`transcriptions`, `chat`, `deepgram`) | |
+| `SWOOPR_STT_MODEL` | Cloud speech model. Names on screen (apps, windows) are sent along so it spells them right | `mistralai/voxtral-mini-transcribe-3-0` via OpenRouter |
+| `SWOOPR_STT_MODE`, `SWOOPR_STT_BASE_URL`, `SWOOPR_STT_API_KEY` | Use any transcription API: `transcriptions` (OpenAI-style `/audio/transcriptions`), `chat` (an audio-capable chat model), `deepgram` | `transcriptions` |
 | `SWOOPR_LANG` | Language code; other languages download their model on first use | `en` |
 
 ### Screen, input and the strip

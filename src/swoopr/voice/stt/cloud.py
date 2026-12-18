@@ -81,16 +81,31 @@ class _HttpEngine(SpeechEngine):
 class TranscriptionsEngine(_HttpEngine):
     name = "openai-transcriptions"
 
-    def _transcribe(self, audio) -> str:
-        data = {"model": self.model, "response_format": "json"}
+    def __init__(self, *args, **kw) -> None:
+        super().__init__(*args, **kw)
+        self.hints: list[str] = []  # app/window names; set by the app before listening
+        self._keyterms_ok = True  # until the server refuses them
+
+    def _post(self, wav: bytes, hints: list[str]):
+        data: dict[str, Any] = {"model": self.model, "response_format": "json"}
         if self.language.lower() not in AUTO:
             data["language"] = self.language
-        r = self._http().post(
+        if hints:  # names to spell right ("Zutty", "StudyWise"); OpenRouter's keyterms
+            data["keyterms[]"] = hints
+        return self._http().post(
             f"{self.base_url}/audio/transcriptions",
             headers=self._headers(),
             data=data,
-            files={"file": ("speech.wav", wav_bytes(audio), "audio/wav")},
+            files={"file": ("speech.wav", wav, "audio/wav")},
         )
+
+    def _transcribe(self, audio) -> str:
+        wav = wav_bytes(audio)
+        hints = self.hints[:40] if self._keyterms_ok else []
+        r = self._post(wav, hints)
+        if hints and r.status_code in (400, 422):  # this model/server takes no hints
+            self._keyterms_ok = False
+            r = self._post(wav, [])
         r.raise_for_status()
         return r.json().get("text", "")
 

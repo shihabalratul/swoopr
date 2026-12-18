@@ -5,7 +5,8 @@ Super+/) or click the lip, say what you want, and Swoopr does it. No terminal, n
   ``swoopr wake`` (what the shortcut runs) opens the mic for ONE command; pressing it again while
   Swoopr listens or works cancels that.
 - The mic is only open while the lip shows "listen": nothing is heard otherwise.
-- Risky steps raise the confirm shelf and wait for a spoken "yes" (anything else = no).
+- Risky steps raise the confirm shelf and wait for a short spoken "yes"; "no" or silence = no,
+  and longer speech is not taken as an answer.
 """
 
 from __future__ import annotations
@@ -195,8 +196,23 @@ def socket_path() -> Path:
     return Path(base) / "swoopr.sock"
 
 
+_NO = re.compile(r"\b(no|nope|nah|not|don'?t|do not|cancel|stop|wait|never ?mind|abort)\b", re.I)
+
+
+def confirm_answer(text: str | None) -> bool | None:
+    """A spoken answer to "Send it?": True (yes), False (no), or None when it is no answer at all
+    (a longer sentence such as a correction, someone else talking, noise, a question). A "yes"
+    with any "no/wait/don't" in it is a no: when unsure, don't do the risky step."""
+    t = (text or "").strip()
+    if not t or len(t.split()) > 6:
+        return None
+    if _NO.search(t):
+        return False
+    return True if YES.match(t) else None
+
+
 def is_yes(text: str | None) -> bool:
-    return bool(text and YES.match(text.strip()))
+    return confirm_answer(text) is True
 
 
 class VoiceInput:
@@ -379,9 +395,8 @@ class SwooprApp:
                     break
                 if not text or not text.strip():
                     continue
-                if self._answer is not None and not self._answer.done():
-                    self._answer.set_result(text)  # a risky step is waiting for yes/no
-                    continue
+                if self._offer_answer(text):
+                    continue  # it answered the risky step waiting for yes/no
                 frag = self._fragment
                 self._fragment = None
                 if frag and time.monotonic() - frag[1] < 8.0:
@@ -513,20 +528,30 @@ class SwooprApp:
                     self.recent.append(nxt)
                     self.next_run = asyncio.ensure_future(self._run(self.with_context(nxt)))
 
+    def _offer_answer(self, text: str) -> bool:
+        """Give an utterance to a waiting confirmation; True if it was a yes/no answer. Anything
+        else (a correction, chatter) goes on to the normal handling and the shelf keeps waiting."""
+        if self._answer is None or self._answer.done():
+            return False
+        ans = confirm_answer(text)
+        if ans is None:
+            return False
+        self._answer.set_result(ans)
+        return True
+
     async def confirm(self, question: str) -> bool:
         """Risky step: the executor already raised the confirm shelf; the session's listener
-        hands the next utterance here. Silence for 10 s or anything but yes = no."""
+        hands short yes/no answers here. Silence for 10 s or a no = no."""
         print(f"  confirm? {question}", flush=True)
         loop = asyncio.get_running_loop()
         self._answer = loop.create_future()
         try:
-            text = await asyncio.wait_for(self._answer, 10.0)
+            ok = bool(await asyncio.wait_for(self._answer, 10.0))
         except asyncio.TimeoutError:
-            text = None
+            ok = False
         finally:
             self._answer = None
-        ok = is_yes(text)
-        print(f"  heard {text!r} -> {'yes' if ok else 'no'}", flush=True)
+        print(f"  answer -> {'yes' if ok else 'no'}", flush=True)
         return ok
 
     async def serve(self) -> None:

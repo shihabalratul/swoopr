@@ -2,7 +2,7 @@
 
 import asyncio
 
-from swoopr.app import SwooprApp, is_yes
+from swoopr.app import SwooprApp, confirm_answer, is_yes
 
 
 def test_is_yes():
@@ -86,6 +86,27 @@ def test_stop_phrases():
     for t in ("stop listening", "Okay, stop listening.", "close", "bye bye", "That's all"):
         assert STOP.match(t), t
     assert not STOP.match("close the window") and not STOP.match("stop the music")
+
+
+def test_confirm_answer_takes_only_short_yes_or_no():
+    for t in ("Yes.", "yeah do it", "okay", "Go ahead."):
+        assert confirm_answer(t) is True, t
+    for t in ("no", "No, no.", "don't", "cancel", "wait", "okay wait don't", "not yet"):
+        assert confirm_answer(t) is False, t
+    # not answers: long speech (a correction, someone else talking), noise, a question
+    for t in ("okay so I think we should not send that yet actually", "ha ha", "what's that?",
+              "no, send it to Marco instead of Luca please", None, ""):
+        assert confirm_answer(t) is None, t
+
+
+async def test_chatter_does_not_answer_the_confirm_shelf():
+    app = SwooprApp(FakeAgent(), FakeVoice(None), FakeOverlay(), decider=Decider())
+    waiting = asyncio.ensure_future(app.confirm("Send it?"))
+    await asyncio.sleep(0)
+    assert app._offer_answer("okay so I think we should not send that yet actually") is False
+    assert not waiting.done()  # still waiting for a real answer
+    assert app._offer_answer("yes") is True
+    assert await waiting is True
 
 
 async def test_spoken_yes_and_no_answer_the_confirm_shelf():

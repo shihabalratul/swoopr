@@ -7,7 +7,7 @@ Policy (``prefer``):
 
 Cloud config (env): ``SWOOPR_STT_MODE`` = ``transcriptions`` | ``chat`` | ``deepgram``,
 ``SWOOPR_STT_BASE_URL``, ``SWOOPR_STT_API_KEY``, ``SWOOPR_STT_MODEL``. If unset, falls back to
-``DEEPGRAM_API_KEY`` (deepgram), then ``OPENROUTER_API_KEY`` (chat-audio), ``GROQ_API_KEY`` and
+``DEEPGRAM_API_KEY`` (deepgram), then ``OPENROUTER_API_KEY``, ``GROQ_API_KEY`` and
 ``OPENAI_API_KEY`` (transcriptions).
 """
 
@@ -182,8 +182,17 @@ class CloudConfig:
         return f"CloudConfig({self.mode!r}, {self.base_url!r}, {self.model!r})"
 
 
-# Cheap audio-capable defaults; override with SWOOPR_STT_MODEL (see docs/build/voice.md).
+# Defaults per provider. On OpenRouter the transcription endpoint with Voxtral Mini Transcribe
+# was the most accurate of 13 options on real recorded commands (2% words wrong, vs 13%+ for a
+# chat audio model, which also invents text). SWOOPR_STT_MODE=chat keeps the
+# chat-audio route for audio-capable chat models.
+_DEFAULT_OPENROUTER_STT_MODEL = "mistralai/voxtral-mini-transcribe-3-0"
 _DEFAULT_OPENROUTER_AUDIO_MODEL = "google/gemini-2.5-flash-lite"
+_PROVIDERS = (  # (base url, key variable, default transcription model)
+    ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", _DEFAULT_OPENROUTER_STT_MODEL),
+    ("https://api.groq.com/openai/v1", "GROQ_API_KEY", "whisper-large-v3-turbo"),
+    ("https://api.openai.com/v1", "OPENAI_API_KEY", "whisper-1"),
+)
 
 
 def cloud_config(env: dict[str, str] | None = None) -> CloudConfig | None:
@@ -194,37 +203,24 @@ def cloud_config(env: dict[str, str] | None = None) -> CloudConfig | None:
     model = e.get("SWOOPR_STT_MODEL", "")
     if mode == "deepgram" or (not mode and not base and e.get("DEEPGRAM_API_KEY")):
         return CloudConfig("deepgram", base, key or e.get("DEEPGRAM_API_KEY"), model or "nova-3")
-    if base or mode:
-        mode = mode or ("chat" if "openrouter" in base else "transcriptions")
-        if not key:
-            for host, var in (
-                ("openrouter.ai", "OPENROUTER_API_KEY"),
-                ("groq.com", "GROQ_API_KEY"),
-                ("openai.com", "OPENAI_API_KEY"),
-            ):
-                if host in base:
-                    key = e.get(var)
-        default = _DEFAULT_OPENROUTER_AUDIO_MODEL if mode == "chat" else "whisper-1"
-        return CloudConfig(mode, base or "https://api.openai.com/v1", key, model or default)
-    if e.get("OPENROUTER_API_KEY"):
-        return CloudConfig(
-            "chat",
-            "https://openrouter.ai/api/v1",
-            e["OPENROUTER_API_KEY"],
-            model or _DEFAULT_OPENROUTER_AUDIO_MODEL,
-        )
-    if e.get("GROQ_API_KEY"):
-        return CloudConfig(
-            "transcriptions",
-            "https://api.groq.com/openai/v1",
-            e["GROQ_API_KEY"],
-            model or "whisper-large-v3-turbo",
-        )
-    if e.get("OPENAI_API_KEY"):
-        return CloudConfig(
-            "transcriptions", "https://api.openai.com/v1", e["OPENAI_API_KEY"], model or "whisper-1"
-        )
-    return None
+    default = "whisper-1"
+    if base:  # a server of the user's own: the key named after its host, if any
+        for url, var, dflt in _PROVIDERS:
+            if url.split("/")[2].split(".", 1)[-1] in base:
+                key, default = key or e.get(var), dflt
+    else:  # the first provider there is a key for
+        for url, var, dflt in _PROVIDERS:
+            if e.get(var):
+                base, key, default = url, key or e[var], dflt
+                break
+        else:
+            if not mode:
+                return None
+            base = "https://api.openai.com/v1"
+    mode = mode or "transcriptions"
+    if mode == "chat":
+        default = _DEFAULT_OPENROUTER_AUDIO_MODEL
+    return CloudConfig(mode, base, key, model or default)
 
 
 @dataclass(frozen=True)

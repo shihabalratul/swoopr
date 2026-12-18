@@ -67,6 +67,26 @@ def test_transcriptions_auto_omits_language():
     assert b'name="language"' not in seen["body"]
 
 
+def test_transcriptions_sends_hints_as_keyterms_and_drops_them_if_refused():
+    bodies = []
+
+    def handler(req):
+        bodies.append(req.content)
+        if len(bodies) == 1:
+            return httpx.Response(400, json={"error": "keyterms not supported"})
+        return httpx.Response(200, json={"text": "open Zutty"})
+
+    e = TranscriptionsEngine(
+        "http://h/v1", None, "m", "en", client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    e.hints = ["Zutty", "StudyWise"]
+    assert e.transcribe(AUDIO) == "open Zutty"
+    assert b'name="keyterms[]"' in bodies[0] and b"StudyWise" in bodies[0]
+    assert b"keyterms" not in bodies[1]  # retried without, and remembers it
+    e.transcribe(AUDIO)
+    assert len(bodies) == 3 and b"keyterms" not in bodies[2]
+
+
 def test_chat_audio_engine_sends_input_audio_part():
     seen = {}
 
@@ -191,7 +211,13 @@ def test_cloud_config_from_env():
     cc = registry.cloud_config
     assert cc({}) is None
     c = cc({"OPENROUTER_API_KEY": "k"})
+    assert c.mode == "transcriptions" and "openrouter" in c.base_url and c.api_key == "k"
+    assert c.model == "mistralai/voxtral-mini-transcribe-3-0"
+    c = cc({"OPENROUTER_API_KEY": "k", "SWOOPR_STT_MODE": "chat"})
     assert c.mode == "chat" and "openrouter" in c.base_url and c.api_key == "k"
+    env = {"OPENROUTER_API_KEY": "k", "SWOOPR_STT_MODE": "transcriptions", "SWOOPR_STT_MODEL": "x"}
+    c = cc(env)
+    assert ("openrouter" in c.base_url, c.api_key, c.model) == (True, "k", "x")
     assert cc({"GROQ_API_KEY": "g"}).mode == "transcriptions"
     assert cc({"DEEPGRAM_API_KEY": "d"}).mode == "deepgram"
     c = cc({"SWOOPR_STT_BASE_URL": "http://localhost:8000/v1", "SWOOPR_STT_MODEL": "m"})
@@ -240,3 +266,22 @@ def test_chat_stt_drops_echoed_name_hints():
     assert not echoes_hints("Open Claude and tell it hi.", hints)
     assert not echoes_hints("open Files, then Zen Browser", hints)  # two items: a real command
     assert not echoes_hints("Claude, Zutty, StudyWise", [])
+
+
+def test_transcript_too_long_for_the_audio_is_dropped():
+    import numpy as np
+
+    from swoopr.voice.stt.base import SpeechEngine
+
+    class Chatty(SpeechEngine):
+        reply = ""
+
+        def _transcribe(self, audio):
+            return self.reply
+
+    e = Chatty()
+    two_s = np.zeros(32000, np.float32)
+    e.reply = "Make the StudyWise app full screen, it's not covering the whole window."
+    assert e.transcribe(two_s) == e.reply  # 12 words in 2 s: fast but possible
+    e.reply = "To make the app full screen, you can follow these steps: 1. Open the app. " * 3
+    assert e.transcribe(two_s) == ""  # an answer, not what was said

@@ -20,6 +20,14 @@ if TYPE_CHECKING:
 
 TextCallback = Callable[[str], None]
 SAMPLE_RATE = 16000
+MAX_WORDS_PER_S = 5.0  # fast speech is ~3-4 words/s
+
+
+def plausible(text: str, seconds: float) -> str:
+    """The text, or "" when it has far more words than the audio could hold: a model that
+    answered or made up text (a podcast intro, "Here are the steps: ...") instead of
+    transcribing."""
+    return text if len(text.split()) <= 4 + MAX_WORDS_PER_S * seconds else ""
 
 
 class SpeechEngine:
@@ -57,6 +65,7 @@ class SpeechEngine:
         audio = np.concatenate(self._buf) if self._buf else np.zeros(0, np.float32)
         self._buf = []
         text = self._transcribe(audio).strip() if audio.size else ""
+        text = plausible(text, audio.size / SAMPLE_RATE)
         if self._on_final and text:
             self._on_final(text)
         return text
@@ -75,7 +84,8 @@ class SpeechEngine:
 
         chunks = list(self._buf[:n])
         audio = np.concatenate(chunks) if chunks else np.zeros(0, np.float32)
-        return self._transcribe(audio).strip() if audio.size else ""
+        text = self._transcribe(audio).strip() if audio.size else ""
+        return plausible(text, audio.size / SAMPLE_RATE)
 
     # -- one-shot --------------------------------------------------------
     def transcribe(self, audio: np.ndarray) -> str:
