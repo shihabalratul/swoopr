@@ -315,3 +315,143 @@ async def test_slow_scroll_goes_notch_by_notch(monkeypatch):
     d.scroll = scroll
     r = await Executor(d, None).run_step(Step(id=1, do="scroll", text="12", keys="slow"))
     assert r.ok and calls == [3, 3, 3, 3]
+
+
+async def test_todo_is_kept_across_rounds_and_shown_to_the_planner(tmp_path):
+    srv, d = FakeServer(), make_desk()
+    todo = line(todo=["click the search box", "type invoice", "finish"])
+    srv.stream_scripts = [[todo + STEP1], [line(progress=[1]) + STEP2],
+                          [line(progress=[1, 2, 3]) + DONE]]
+    events = []
+
+    async def on_event(ev):
+        events.append(ev)
+
+    res = await make_agent(tmp_path, srv, d, on_event=on_event).run("find invoices")
+    assert res.ok and len(srv.requests) == 3
+    second = srv.requests[1]["messages"][1]["content"]
+    assert "[ ] 1. click the search box   <- now" in second
+    third = srv.requests[2]["messages"][1]["content"]
+    assert "[x] 1. click the search box" in third and "[ ] 2. type invoice   <- now" in third
+    assert any(e["type"] == "todo" for e in events)
+
+
+async def test_failures_spread_over_a_long_task_do_not_end_it(tmp_path):
+    # 3 failures in total, but progress on the to-do list between them: keep going.
+    srv, d = FakeServer(), make_desk()
+    bad = line(id=1, do="click", target="e1", expect={"window": "Nope"})
+    srv.stream_scripts = [[line(todo=["a", "b", "c", "d"]) + bad], [line(progress=[1]) + bad],
+                          [line(progress=[1, 2]) + bad], [line(progress=[1, 2, 3]) + bad],
+                          [line(progress=[1, 2, 3, 4]) + DONE]]
+    res = await make_agent(tmp_path, srv, d, max_replans=2).run("find invoices")
+    assert res.ok and res.replans == 4
+
+
+async def test_failures_in_a_row_still_end_the_task(tmp_path):
+    srv, d = FakeServer(), make_desk()
+    bad = line(id=1, do="click", target="e1", expect={"window": "Nope"})
+    srv.stream_scripts = [[line(todo=["a", "b"]) + bad]] + [[line(progress=[]) + bad]] * 9
+    res = await make_agent(tmp_path, srv, d, max_replans=3).run("find invoices")
+    assert not res.ok and "no progress" in res.error and len(srv.requests) == 4
+
+
+async def test_ask_waits_for_the_answer_and_carries_on(tmp_path):
+    srv, d = FakeServer(), make_desk()
+    ask = line(id=1, do="ask", text="Which ticket type: student or regular?")
+    srv.stream_scripts = [[ask], [STEP1 + DONE]]
+    agent = make_agent(tmp_path, srv, d)
+    asked = []
+
+    async def ask_fn(q):
+        asked.append(q)
+        return "student"
+
+    agent.ask_fn = ask_fn
+    res = await agent.run("register me")
+    assert res.ok and asked == ["Which ticket type: student or regular?"]
+    goal_line = srv.requests[1]["messages"][1]["content"]
+    assert "Which ticket type" in goal_line and "student" in goal_line
+
+
+async def test_ask_without_an_answer_stops_and_hands_over(tmp_path):
+    srv, d = FakeServer(), make_desk()
+    srv.stream_scripts = [[line(id=1, do="ask", text="What is your password?")]]
+    agent = make_agent(tmp_path, srv, d)
+
+    async def ask_fn(q):
+        return None  # nobody answered in time
+
+    agent.ask_fn = ask_fn
+    res = await agent.run("log in")
+    assert not res.ok and res.needs_user == "What is your password?"
+
+
+async def test_retyping_is_allowed_when_the_field_visibly_holds_something_else(tmp_path):
+    # The first typing went wrong (the field shows other text): typing it again is a fix,
+    # not a pointless repeat.
+    srv = FakeServer()
+    t = line(id=1, do="type", target="e1", text="Vegetarian")
+    srv.stream_scripts = [[t], [t], [DONE]]
+    d = FakeDesk([el("e1", "entry", "Dietary requirements", text="")])
+
+    def on_type(dd, text, into):
+        garbled = "Vegetarian3 March" if not getattr(dd, "typed", False) else text
+        dd.typed = True
+        dd.elements = [dataclasses.replace(e, text=garbled) if e.id == "e1" else e
+                       for e in dd.elements]
+
+    d.on_type = on_type
+    res = await make_agent(tmp_path, srv, d).run("fill the diet field")
+    assert res.ok and len([c for c in d.calls if c[0] == "type"]) == 2
+
+
+async def test_done_with_open_todo_parts_is_sent_back_once(tmp_path):
+    srv, d = FakeServer(), make_desk()
+    srv.stream_scripts = [[line(todo=["click", "type", "submit"]) + STEP1],
+                          [line(progress=[1]) + line(done=True, say="Clicked.")],
+                          [line(progress=[1, 2, 3]) + DONE]]
+    res = await make_agent(tmp_path, srv, d).run("find invoices")
+    assert res.ok and res.say == "Found it" and len(srv.requests) == 3
+    pushback = srv.requests[2]["messages"][1]["content"]
+    assert "2. type" in pushback and "not finished" in pushback
+
+
+async def test_done_is_accepted_after_two_pushbacks(tmp_path):
+    srv, d = FakeServer(), make_desk()
+    done = line(progress=[1]) + line(done=True, say="That is all I can do.")
+    srv.stream_scripts = [[line(todo=["a", "b"]) + STEP1], [done], [done], [done]]
+    res = await make_agent(tmp_path, srv, d).run("find invoices")
+    assert res.ok and len(srv.requests) == 4
+
+
+async def test_a_long_request_is_one_job_not_split(tmp_path):
+    # Many details for one job (a form): the planner's to-do list divides it, with the whole
+    # request in view. Splitting it lost the end of the request.
+    srv, d = FakeServer(), make_desk()
+    srv.stream_scripts = [[DONE]]
+    goal = ("register me for the workshop as Sam Rossi with sam@example.com and phone 333 1234 "
+            "and organization Polito and country Italy, student ticket, day two, vegetarian, "
+            "size M and then accept the terms and submit")
+    res = await make_agent(tmp_path, srv, d, split=True).run(goal)
+    assert res.ok and len(srv.requests) == 1
+    assert "Split the user's request" not in srv.requests[0]["messages"][0]["content"]
+
+
+async def test_split_keeps_every_part(tmp_path):
+    srv, d = FakeServer(), make_desk()
+    srv.stream_scripts = [["\n".join(f"Open app {i}" for i in range(1, 9)) + "\n"]]
+    agent = make_agent(tmp_path, srv, d, split=True)
+    parts = [p async for p in agent._split("open apps 1, 2, 3, 4, 5, 6, 7 and 8")]
+    assert parts == [f"Open app {i}" for i in range(1, 9)]
+
+
+async def test_after_opening_a_dropdown_it_looks_before_picking(tmp_path):
+    # Picking an option planned blind (from the screen before the list opened) is a guess:
+    # stop after the click that opens the list and plan the pick from the new screen.
+    srv = FakeServer()
+    d = FakeDesk([el("e1", "combobox", "Country", text="Choose…"), el("e2", "button", "Next")])
+    first = line(id=1, do="click", target="e1") + line(id=2, do="click", target="e2")
+    srv.stream_scripts = [[first], [line(id=3, do="click", target="e2") + DONE]]
+    res = await make_agent(tmp_path, srv, d).run("pick a country")
+    assert res.ok and len(srv.requests) == 2
+    assert [c[1] for c in d.calls if c[0] == "click"] == ["e1", "e2"]  # e2 once, after looking

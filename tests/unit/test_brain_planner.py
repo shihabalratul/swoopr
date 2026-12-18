@@ -121,3 +121,31 @@ async def test_prose_next_to_steps_is_still_ignored(tmp_path):
     srv.stream_scripts = [list("Sure, here is the plan:\n" + line(id=1, do="click", target="e1"))]
     out = await collect(Planner(srv.llm(tmp_path)).plan("g", SNAP))
     assert [type(x) for x in out] == [Step]
+
+
+def test_parse_todo_and_progress_lines():
+    from swoopr.brain.planner import Progress, Todo
+
+    assert parse_line('{"todo":["open the form","fill name","submit"]}') == Todo(
+        ["open the form", "fill name", "submit"])
+    assert parse_line('{"progress":[1,2]}') == Progress({1, 2})
+    assert parse_line('{"progress":[]}') == Progress(set())
+
+
+async def test_planner_keeps_the_todo_and_progress_out_of_the_steps(tmp_path):
+    srv = FakeServer()
+    srv.stream_scripts = [list('{"todo":["fill name","fill email","submit"]}\n{"progress":[1]}\n'
+                               + line(id=1, do="click", target="e1"))]
+    p = Planner(srv.llm(tmp_path))
+    out = await collect(p.plan("g", SNAP))
+    assert [type(x) for x in out] == [Step]
+    assert p.todo == ["fill name", "fill email", "submit"] and p.progress == {1}
+
+
+def test_messages_show_the_todo_with_what_is_finished():
+    m = build_messages("register me", SNAP, todo=["open the form", "fill name", "submit"],
+                       todo_done={1})
+    user = m[1]["content"]
+    assert "[x] 1. open the form" in user and "[ ] 2. fill name" in user
+    assert user.index("TO-DO") < user.index("<screen")
+    assert '"todo"' in m[0]["content"] and '"progress"' in m[0]["content"]  # how to keep it

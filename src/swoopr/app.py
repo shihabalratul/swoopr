@@ -337,6 +337,8 @@ class SwooprApp:
         self._answer: asyncio.Future | None = None
         self._cancel = threading.Event()
         agent.executor.confirm = self.confirm
+        agent.ask_fn = self.ask  # a question mid-task waits for the spoken answer
+        self._reply: asyncio.Future | None = None
         if overlay is not None:
             overlay.on_event = self._on_overlay_event
 
@@ -448,6 +450,8 @@ class SwooprApp:
                     break
                 if not text or not text.strip():
                     continue
+                if self._offer_reply(text):
+                    continue  # it answered a question Swoopr asked mid-task
                 if self._offer_answer(text):
                     continue  # it answered the risky step waiting for yes/no
                 frag = self._fragment
@@ -579,6 +583,30 @@ class SwooprApp:
                     print(f"  next from queue: {nxt!r}", flush=True)
                     self.recent.append(nxt)
                     self.next_run = asyncio.ensure_future(self._run(self.with_context(nxt)))
+
+    async def ask(self, question: str) -> str | None:
+        """Mid-task question ("Which ticket type?"): show it on the strip and take the next
+        utterance as the answer. Silence for 30 s = no answer (the task hands over)."""
+        print(f"  ask: {question}", flush=True)
+        if self.overlay is not None:
+            with contextlib.suppress(Exception):
+                await self.overlay.lip("confirm", question[:60])
+        self._reply = asyncio.get_running_loop().create_future()
+        try:
+            answer = await asyncio.wait_for(self._reply, 30.0)
+        except asyncio.TimeoutError:
+            answer = None
+        finally:
+            self._reply = None
+            await self._lip("work")
+        print(f"  answer: {answer!r}", flush=True)
+        return answer
+
+    def _offer_reply(self, text: str) -> bool:
+        if self._reply is None or self._reply.done():
+            return False
+        self._reply.set_result(text)
+        return True
 
     def _offer_answer(self, text: str) -> bool:
         """Give an utterance to a waiting confirmation; True if it was a yes/no answer. Anything

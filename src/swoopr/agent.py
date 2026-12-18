@@ -8,7 +8,7 @@ import inspect
 import os
 import re
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -85,6 +85,7 @@ _NAV = {"go back": "alt+Left", "back": "alt+Left", "go forward": "alt+Right",
 
 _JOINER = re.compile(r"\b(and|then|after(?:wards| that)?|also|plus)\b", re.I)
 
+SPLIT_MAX_WORDS = 25  # longer requests are one job for the planner's to-do list
 SPLIT_PROMPT = (
     "Split the user's request to a computer assistant into the parts a person would do one "
     "after another. One part per line, in order, no numbering, no headings, no extra text; "
@@ -193,15 +194,15 @@ class Agent:
         on_event: EventFn | None = None,
         replay: ReplayCache | None = None,
         max_replans: int = 3,
-        max_rounds: int = 6,
-        max_actions: int = 40,
+        max_rounds: int = 30,
+        max_actions: int = 150,
         expect_wait_ms: int = 800,
         window: str | None = None,
         focus_guard: bool = True,
         vision_llm: LLM | None = None,
         notes: AppNotes | None = None,
         vision: bool = True,
-        max_vision_rounds: int = 12,
+        max_vision_rounds: int = 60,
         vision_steps: int = 8,
         vision_settle_poll_ms: float = 80,
         vision_settle_ms: int = 0,
@@ -251,9 +252,20 @@ class Agent:
         if overlay is not None and hasattr(desktop, "overlay"):
             desktop.overlay = overlay  # captures hide Swoopr's own marks
         self.on_event = on_event
+        # Long jobs: stop when STUCK (max_replans failed rounds in a row with no progress on the
+        # to-do list), not after a fixed count. The other limits are only a safety net.
         self.max_replans = max_replans
         self.max_rounds = max_rounds
         self.max_actions = max_actions
+        self.max_seconds = 900.0
+        self._todo: list[str] | None = None
+        self._todo_done: set[int] = set()
+        self._stuck = 0
+        self._t_run = 0.0
+        # Ask the user and wait for the answer (set by the app); None = hand over instead.
+        self.ask_fn: Callable[[str], Awaitable[str | None]] | None = None
+        self._qa: list[tuple[str, str]] = []
+        self._pushbacks = 0
 
     async def _emit(self, type_: str, **data: Any) -> None:
         on_event = getattr(self, "on_event", None)
@@ -590,7 +602,10 @@ class Agent:
         """The parts of a request with several, self-contained and in order, streamed: the
         first part can start while the rest is still being written ("open Claude and tell it
         hi" -> "Open Claude", "In Claude, type hi and send it"). One part = the request."""
-        if not self.split or not _JOINER.search(command):
+        if not self.split or not _JOINER.search(command) or len(command.split()) > SPLIT_MAX_WORDS:
+            # A long request is one job with many details (a form, a registration): the
+            # planner's to-do list divides it with the whole request in view. Split, it lost
+            # its end and each part "finished" on its own.
             yield command
             return
         apps = await self._apps_note()
@@ -606,14 +621,14 @@ class Agent:
             return "" if heading else line
 
         try:
-            gen = self.planner_llm.stream(msgs, 160)
+            gen = self.planner_llm.stream(msgs, 400)
             try:
                 async with asyncio.timeout(6.0):
                     async for chunk in gen:
                         buf += chunk
                         while "\n" in buf:
                             line, buf = buf.split("\n", 1)
-                            if clean(line) and n < 6:
+                            if clean(line):  # never drop a part
                                 n += 1
                                 yield clean(line)
             finally:
@@ -622,7 +637,7 @@ class Agent:
             if n == 0:
                 yield command
             return
-        if clean(buf) and n < 6:
+        if clean(buf):
             n += 1
             yield clean(buf)
         if n == 0:
@@ -688,6 +703,9 @@ class Agent:
 
     async def _run(self, goal: str, res: RunResult, t_start: float) -> None:
         ex, tm = self.executor, res.timings_ms
+        self._todo, self._todo_done, self._stuck, self._t_run = None, set(), 0, time.perf_counter()
+        self._qa = []
+        self._pushbacks = 0
         ex.goal = goal
         ex.remap.clear()
         ex.frame, ex.pixel_mode = None, False
@@ -798,6 +816,10 @@ class Agent:
                 await self._emit("route", route="vision", reason="done without acting")
                 await self._vision_loop(goal, snap, history, None, res, force=True)
                 return
+            if kind == "done" and (early := self._finished_too_early()):
+                failure = early  # its own to-do list still has open parts
+                await self._emit("replan", mismatch=failure, n=res.replans)
+                continue
             if kind == "done":
                 res.ok, res.say = True, outcome[1]
                 self._record(goal, app, history, replay_from, res)
@@ -805,21 +827,85 @@ class Agent:
             if kind == "abort":
                 return
             if kind == "mismatch":
-                res.replans += 1
-                if res.replans > self.max_replans:
-                    res.error = f"gave up after {self.max_replans} replans: {outcome[1].reason}"
+                if self._failed_round(res, outcome[1].reason):
                     return
                 failure = outcome[1]
                 await self._emit("replan", mismatch=failure, n=res.replans)
             else:  # exhausted: plan was a prefix, ask for the continuation
                 failure = None
+                self._stuck = 0  # the steps of this round all worked
                 rounds += 1
                 if rounds >= self.max_rounds:
                     res.error = "plan did not finish within the round limit"
                     return
-            if len([r for r in history if r.ok]) >= self.max_actions:
-                res.error = "action limit reached"
+            if self._over_limits(history, res):
                 return
+
+    def _finished_too_early(self) -> Mismatch | None:
+        """"Done" while the job's own to-do list has open parts: send it back (twice at most;
+        then trust it, e.g. a part that turned out unnecessary)."""
+        if not self._todo or self._pushbacks >= 2:
+            return None
+        open_parts = [f"{i}. {t}" for i, t in enumerate(self._todo, 1) if i not in self._todo_done]
+        if not open_parts:
+            return None
+        self._pushbacks += 1
+        return Mismatch(step_id=0, reason=(
+            "not finished: the TO-DO still has " + "; ".join(open_parts) + " open. Do them now; "
+            "if the screen shows they are already done, list them in progress first."))
+
+    async def _needs_retyping(self, step: Step) -> bool:
+        """A repeated typing step is a FIX, not a loop, when the field it types into visibly
+        holds something else (the first try landed wrong or got mixed with other text)."""
+        if step.do not in ("type", "set_value") or not step.text:
+            return False
+        try:
+            snap = await self._snapshot()
+        except Exception:  # noqa: BLE001
+            return False
+        e = snap.get(step.target) if step.target else snap.get(snap.focused or "")
+        return e is not None and e.text is not None and e.text.strip() != step.text.strip()
+
+    async def _ask_user(self, question: str) -> str | None:
+        if self.ask_fn is None or not question:
+            return None
+        try:
+            return (await self.ask_fn(question) or "").strip() or None
+        except Exception:  # noqa: BLE001 - no answer: hand over as before
+            return None
+
+    def _failed_round(self, res: RunResult, reason: str) -> bool:
+        """Count a failed round; True = give up (too many in a row without progress)."""
+        res.replans += 1
+        self._stuck += 1
+        if self._stuck > self.max_replans:
+            res.error = (f"gave up after {self._stuck} replans in a row with no progress: "
+                         f"{reason}")
+            return True
+        return False
+
+    def _over_limits(self, history: list[StepResult], res: RunResult) -> bool:
+        """Safety net for runaway jobs (normally a job ends by finishing or getting stuck)."""
+        if len([r for r in history if r.ok]) >= self.max_actions:
+            res.error = "action limit reached"
+            return True
+        if time.perf_counter() - self._t_run > self.max_seconds:
+            res.error = f"time limit reached ({self.max_seconds / 60:.0f} min)"
+            return True
+        return False
+
+    async def _update_todo(self, planner: Planner) -> None:
+        """Keep the job's to-do list across rounds; a newly finished part is progress."""
+        if planner.todo and planner.todo != self._todo:
+            self._todo = planner.todo
+            self._todo_done = {i for i in self._todo_done if i <= len(self._todo)}
+            await self._emit("todo", items=self._todo, done=sorted(self._todo_done))
+        if self._todo and planner.progress:
+            new = {i for i in planner.progress if 1 <= i <= len(self._todo)} - self._todo_done
+            if new:
+                self._todo_done |= new
+                self._stuck = 0
+                await self._emit("todo", items=self._todo, done=sorted(self._todo_done))
 
     def _abort(self, r: StepResult, res: RunResult) -> bool:
         reason = r.mismatch.reason if r.mismatch else r.detail
@@ -952,6 +1038,10 @@ class Agent:
                         and not await self._screen_changed(img, res)):
                     await self._emit("vision_unchanged", round=n)
                     kind = "unchanged"
+                if kind == "done" and (early := self._finished_too_early()):
+                    failure = early
+                    await self._emit("replan", mismatch=failure, n=res.replans)
+                    continue
                 if kind == "done":
                     res.ok, res.say = True, outcome[1]
                     if recordable and res.replans == 0 and first_img is not None:
@@ -961,22 +1051,19 @@ class Agent:
                     return
                 failure = None
                 if kind == "unchanged":  # tell the model, so it tries ANOTHER way
-                    res.replans += 1
                     failure = Mismatch(step_id=acted[-1].step.id, reason=(
                         "those steps changed nothing on screen: the goal is NOT done; do it "
                         "another way (e.g. the mouse instead of a shortcut)"))
-                    if res.replans > self.max_replans:
-                        res.error = f"gave up after {self.max_replans} tries: nothing changed"
+                    if self._failed_round(res, "nothing changed on screen"):
                         return
                 if kind == "mismatch":
-                    res.replans += 1
-                    if res.replans > self.max_replans:
-                        res.error = f"gave up after {self.max_replans} replans: {outcome[1].reason}"
+                    if self._failed_round(res, outcome[1].reason):
                         return
                     failure = outcome[1]
                     await self._emit("replan", mismatch=failure, n=res.replans)
-                if len([r for r in history if r.ok]) >= self.max_actions:
-                    res.error = "action limit reached"
+                if kind == "exhausted" and any(r.ok for r in history[acted_before:]):
+                    self._stuck = 0  # the steps of this round all worked
+                if self._over_limits(history, res):
                     return
                 if self.vision_settle_ms:
                     await asyncio.sleep(self.vision_settle_ms / 1000)
@@ -1056,10 +1143,13 @@ class Agent:
                      "(element positions are window-relative on this desktop)."]
         q: asyncio.Queue = asyncio.Queue()
         t_plan = time.perf_counter()
+        if self._qa:  # the user's answers to questions asked during this job
+            goal = goal + "".join(f"\n(You asked: {a!r} The user answered: {b!r})"
+                                  for a, b in self._qa)
 
         async def produce() -> None:
             gen = planner.plan(goal, snap, history, failure, image=image, notes=notes,
-                               stable=stable)
+                               stable=stable, todo=self._todo, todo_done=self._todo_done)
             try:
                 async for item in gen:
                     await q.put(item)
@@ -1096,7 +1186,7 @@ class Agent:
                     await asyncio.wait({task}, timeout=0.3)
                     return ("done", item.say)
                 step: Step = item
-                if _repeats(step, history):
+                if _repeats(step, history) and not await self._needs_retyping(step):
                     # Cheap planners re-emit a finished step each round (typing the same text
                     # again). Never repeat it: tell the planner to finish instead.
                     return ("mismatch", Mismatch(
@@ -1116,9 +1206,18 @@ class Agent:
                 res.steps.append(r)
                 history.append(r)
                 await self._emit("step", result=r)
+                if r.ok and _opens_a_list(r.step, snap):
+                    # The options appear only now: steps planned before they were visible are
+                    # guesses. Look again and pick from what is really there.
+                    return ("exhausted",)
                 if step.do in {"say", "ask"} and r.ok:
                     await self._emit(step.do, text=step.text)
                 if step.do == "ask" and r.ok:
+                    answer = await self._ask_user(step.text or "")
+                    if answer:  # carry on with the answer (next round sees it)
+                        self._qa.append((step.text or "", answer))
+                        self._stuck = 0
+                        return ("exhausted",)
                     # Needs the user (verification, password, ambiguity): stop, not ok.
                     res.needs_user = step.text or "needs you"
                     res.say = step.text
@@ -1135,6 +1234,18 @@ class Agent:
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            await self._update_todo(planner)
+
+
+POPUP_ROLES = {"combobox", "combo-box", "menu", "menu-button", "pop-up-button", "popup-button"}
+
+
+def _opens_a_list(step: Step, snap: Snapshot) -> bool:
+    """A click on a dropdown / menu button: what it opens is not on the planned screen yet."""
+    if step.do not in ("click", "double_click") or not step.target:
+        return False
+    e = snap.get(step.target)
+    return e is not None and e.role in POPUP_ROLES
 
 
 _NO_REPEAT = {"type", "set_value", "open", "launch"}

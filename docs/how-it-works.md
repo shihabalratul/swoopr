@@ -55,6 +55,15 @@ anything you can use yourself. Nothing is written for one particular app.
   sense. It is cleared when Swoopr quits.
 - On every step the planner sees every step of the task so far and the whole window it works in
   (up to `SWOOPR_SCREEN_NODES` elements, 800 by default), not just the top of a long page.
+- Long jobs (filling in a form, registering for an event) start with a short to-do list of the
+  parts of the job. Every planning call sees the list with the finished parts ticked off, so
+  Swoopr knows where it is.
+- Swoopr keeps going as long as it makes progress. It gives up only when several tries in a row
+  fail without finishing any part of the job (or, as a safety net, after 150 actions or 15
+  minutes).
+- When it needs something only you know (which ticket type, a phone number), it shows the
+  question on the strip and waits about 30 seconds for your spoken answer, then carries on. With
+  no answer it stops and leaves the rest to you.
 - If you pause mid-sentence ("go to the..."), Swoopr waits for the rest instead of acting on
   half a sentence. A correction while it works ("no, the other one") changes the current task;
   a new request ("also open my mail") waits until the current one is done, and "okay" or "yes"

@@ -67,6 +67,11 @@ ACTIONS:
 COND (checked locally after the step): {"window":"<regex on title>","focus":"eXXXX",
 "exists":"role ~ \\"name\\"" or an id,"absent":"...","value":{"eXXXX":"substring"},"changed":true}
 Optionally note a durable fact about an app: {"learn":"Kdenlive: split clip = shift+r"}
+LONG JOBS: if the goal needs more than about 4 steps, start your FIRST answer with one line
+{"todo":["part","part",...]}: the parts of the whole job in order, a few words each. When a
+TO-DO is shown, start your answer with {"progress":[numbers of the parts the screen shows are
+finished]}, then the steps for the next unfinished part. Send a new {"todo":[...]} only if the
+plan must change. You will be called again after each answer until the job is done.
 
 HANDY (any desktop, any app): websites = {"do":"open","uri":"https://..."} (the user's default
 browser, unless they name one); in an open browser: ctrl+l, type the address, Return.
@@ -109,10 +114,18 @@ def build_messages(
     notes: list[str] | None = None,
     vision_steps: int = 3,
     stable: list[str] | None = None,
+    todo: list[str] | None = None,
+    todo_done: set[int] | None = None,
 ) -> list[dict]:
     """``stable`` (e.g. the installed apps) joins the system message: everything that stays the
     same from call to call comes first, so the provider's prompt cache serves it again."""
     parts = [f"GOAL: {goal}"]
+    if todo:
+        done = todo_done or set()
+        nxt = next((i for i in range(1, len(todo) + 1) if i not in done), None)
+        parts.append("TO-DO (your plan for the whole job; [x] = finished):\n" + "\n".join(
+            f"[{'x' if i in done else ' '}] {i}. {t}" + ("   <- now" if i == nxt else "")
+            for i, t in enumerate(todo, 1)))
     if history:
         parts.append("DONE SO FAR (already executed, never repeat them):\n"
                      + format_history(history))
@@ -169,7 +182,17 @@ class Learn:
     note: str
 
 
-def parse_line(line: str, next_id: int = 1) -> Step | Done | Learn | None:
+@dataclass
+class Todo:
+    items: list[str]
+
+
+@dataclass
+class Progress:
+    done: set[int]
+
+
+def parse_line(line: str, next_id: int = 1) -> Step | Done | Learn | Todo | Progress | None:
     """Parse one NDJSON line. Returns None for blank, prose or invalid lines.
 
     Models often leave out the step number: number it ourselves instead of dropping the step
@@ -185,6 +208,10 @@ def parse_line(line: str, next_id: int = 1) -> Step | Done | Learn | None:
         return None
     if isinstance(obj.get("learn"), str) and "do" not in obj:
         return Learn(obj["learn"])
+    if isinstance(obj.get("todo"), list) and "do" not in obj:
+        return Todo([str(t)[:120] for t in obj["todo"] if str(t).strip()][:30])
+    if isinstance(obj.get("progress"), list) and "do" not in obj:
+        return Progress({int(n) for n in obj["progress"] if isinstance(n, int | float)})
     try:
         if obj.get("done") is True:
             return Done.model_validate(obj)
@@ -203,6 +230,8 @@ class Planner:
         self.skipped = 0  # invalid lines seen in the last plan() call
         self._next_id = 1
         self.learned: list[str] = []  # {"learn":..} lines seen in the last plan() call
+        self.todo: list[str] | None = None  # {"todo":[..]} from the last plan() call
+        self.progress: set[int] = set()  # {"progress":[..]} from the last plan() call
         self.vision_steps = 3
 
     async def plan(
@@ -214,14 +243,17 @@ class Planner:
         image: Image | None = None,
         notes: list[str] | None = None,
         stable: list[str] | None = None,
+        todo: list[str] | None = None,
+        todo_done: set[int] | None = None,
     ) -> AsyncIterator[Step | Done]:
         max_steps = min(self.max_steps, self.vision_steps) if image is not None else self.max_steps
         messages = build_messages(
             goal, snap, history, failure, self.max_steps, image, notes, self.vision_steps,
-            stable,
+            stable, todo, todo_done,
         )
         self.skipped = 0
         self.learned = []
+        self.todo, self.progress = None, set()
         self._next_id = len(history or []) + 1
         n = 0
         buf = ""
@@ -263,6 +295,12 @@ class Planner:
             self._next_id = max(self._next_id, item.id) + 1
         if isinstance(item, Learn):
             self.learned.append(item.note)
+            return None
+        if isinstance(item, Todo):
+            self.todo = item.items or None
+            return None
+        if isinstance(item, Progress):
+            self.progress |= item.done
             return None
         if item is None and line.strip().startswith("{"):
             self.skipped += 1

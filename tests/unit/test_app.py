@@ -299,3 +299,12 @@ async def test_memory_records_each_finished_task_in_full():
     goal = "open the report and " + "check every table " * 15
     await app._run(goal)
     assert len(app.history) == 1 and goal in app.history[0][1]
+
+
+async def test_a_question_takes_the_next_utterance_as_its_answer():
+    app = SwooprApp(FakeAgent(), FakeVoice(None), FakeOverlay(), decider=Decider())
+    waiting = asyncio.ensure_future(app.ask("Which ticket type?"))
+    await asyncio.sleep(0)
+    assert app._offer_reply("student please") is True
+    assert await waiting == "student please"
+    assert app._offer_reply("anything") is False  # nothing waiting any more
