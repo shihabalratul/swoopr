@@ -76,6 +76,18 @@ Thinking may still help when planning a whole long task; that was not tested her
 
 The two times in a cell are with 120 and with 300 characters of summary.
 
+**Firing as early as possible** (40 or 80 characters of summary), with the small model's step
+counted as ready to carry out at once:
+
+| B: thinking → small model | Got a chance | Right when it did | Step ready (median) |
+|---|---|---|---|
+| Luna low → DeepSeek 4.1 Flash | 13/25 | 11–13/13 | 1.74–1.88 s |
+| Luna low → Claude Haiku 5.5 | 17/25 | 16–17/17 | 1.75–1.81 s |
+
+The step can't be ready before the first summary words arrive (0.9–1.0 s) plus the small
+model's own answer time (~0.6 s). That is later than a fast model answering directly (~0.65 s).
+On simple steps Luna often writes no summary at all, so B gets no chance there.
+
 ## Conclusion
 
 For choosing the next step, a fast model without thinking was both the fastest and as

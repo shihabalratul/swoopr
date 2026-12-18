@@ -31,7 +31,7 @@ APPS = (
     "Calculator, Text Editor, LibreOffice Writer, Claude (AI assistant)"
 )
 OTHERS = ["Claude", "Zen Browser – GitHub", "Files – Home", "Terminal"]
-CHECKPOINTS = (120, 300)
+CHECKPOINTS = tuple(int(x) for x in os.environ.get("CHECKPOINTS", "120,300").split(","))
 
 
 def messages(c):
