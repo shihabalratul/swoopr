@@ -160,8 +160,22 @@ async def test_a_correction_mid_task_stops_it_and_continues_with_context():
     app.wake()
     await app.task
     assert ag.goals[0] == "update the description"
-    assert ag.goals[1].startswith("update the description (then the user added: ")
-    assert "update the topics" in ag.goals[1] and "Earlier request" not in ag.goals[1]
+    assert ag.goals[1].startswith("no, keep it, update the topics")
+    assert "update the description" in ag.goals[1] and "Earlier request" not in ag.goals[1]
+
+
+def test_a_correction_leads_with_the_latest_words_not_the_first_task():
+    from swoopr.app import corrected_goal
+
+    said = ["Scroll left.", "Scroll right.", "I told you scroll right.", "Close this.",
+            "No, close.", "Close all of this."]
+    g = corrected_goal(said)
+    assert g.startswith("Close all of this.")  # what to do now
+    assert "Scroll left." in g  # the task it corrects, as context
+    assert "Scroll right." not in g and "Close this." not in g  # older middle words dropped
+    assert "No, close." in g  # the most recent ones kept
+    assert "don't redo" in g.lower()
+    assert corrected_goal(["open the doc"]) == "open the doc"
 
 
 def test_scroll_motion_voice_commands():

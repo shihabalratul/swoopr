@@ -8,7 +8,8 @@ Policy (``prefer``):
 Cloud config (env): ``SWOOPR_STT_MODE`` = ``transcriptions`` | ``chat`` | ``deepgram``,
 ``SWOOPR_STT_BASE_URL``, ``SWOOPR_STT_API_KEY``, ``SWOOPR_STT_MODEL``. If unset, falls back to
 ``DEEPGRAM_API_KEY`` (deepgram), then ``OPENROUTER_API_KEY``, ``GROQ_API_KEY`` and
-``OPENAI_API_KEY`` (transcriptions).
+``OPENAI_API_KEY`` (transcriptions). ``SWOOPR_STT_LOCAL=parakeet`` picks Parakeet over
+Moonshine as the local engine.
 """
 
 from __future__ import annotations
@@ -225,19 +226,28 @@ def cloud_config(env: dict[str, str] | None = None) -> CloudConfig | None:
 
 @dataclass(frozen=True)
 class Choice:
-    engine: str  # moonshine | whisper | cloud
+    engine: str  # moonshine | parakeet | whisper | cloud
     language: str
     model: str
     note: str = ""
 
 
-def resolve(lang: str, prefer: str = "auto", cloud: CloudConfig | None = None) -> Choice:
-    """Decide which engine/model serves ``lang`` (no downloads, no imports of heavy libs)."""
+def resolve(
+    lang: str, prefer: str = "auto", cloud: CloudConfig | None = None, local: str = ""
+) -> Choice:
+    """Decide which engine/model serves ``lang`` (no downloads, no imports of heavy libs).
+    ``local="parakeet"`` (``SWOOPR_STT_LOCAL``) uses Parakeet instead of Moonshine for the
+    languages it has: more accurate, a 3 GB model."""
     code = normalize(lang)
     if prefer == "cloud":
         if cloud is None:
             raise RuntimeError("cloud STT requested but not configured (see SWOOPR_STT_*)")
         return Choice("cloud", code, cloud.model)
+    if local == "parakeet":
+        from swoopr.voice.stt.parakeet import LANGS, MODEL
+
+        if code in LANGS:
+            return Choice("parakeet", code, MODEL)
     spec = MOONSHINE.get(code)
     if spec is not None:
         note = "non-commercial licence" if spec.license != "MIT" else ""
@@ -258,7 +268,11 @@ def create_engine(
 ) -> SpeechEngine:
     """Build an engine for ``lang`` (models download on ``load()`` / first use)."""
     cloud = cloud if cloud is not None else (cloud_config() if prefer != "local" else None)
-    c = resolve(lang, prefer, cloud)
+    c = resolve(lang, prefer, cloud, os.environ.get("SWOOPR_STT_LOCAL", ""))
+    if c.engine == "parakeet":
+        from swoopr.voice.stt.parakeet import ParakeetEngine
+
+        return ParakeetEngine(c.language)
     if c.engine == "moonshine":
         from swoopr.voice.stt.moonshine import MoonshineEngine
 
@@ -283,8 +297,12 @@ def ensure_model(
     lang: str, prefer: str = "local", on_progress: ProgressCallback | None = None
 ) -> Choice:
     """Download the local model for ``lang`` on first use (no-op for cloud). Returns the choice."""
-    c = resolve(lang, prefer, None)
-    if c.engine == "moonshine":
+    c = resolve(lang, prefer, None, os.environ.get("SWOOPR_STT_LOCAL", ""))
+    if c.engine == "parakeet":
+        from swoopr.voice.stt.parakeet import ParakeetEngine
+
+        ParakeetEngine(c.language).load()  # downloads into model_dir() on first use
+    elif c.engine == "moonshine":
         from swoopr.voice.stt.moonshine import download
 
         download(c.language, c.model, on_progress)

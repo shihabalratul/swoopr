@@ -225,7 +225,8 @@ def test_cloud_config_from_env():
     assert "secret-k" not in repr(registry.CloudConfig("chat", "u", "secret-k", "m"))
 
 
-def test_create_engine_types():
+def test_create_engine_types(monkeypatch):
+    monkeypatch.delenv("SWOOPR_STT_LOCAL", raising=False)  # the developer's .env may set it
     assert registry.create_engine("en", "local").name == "moonshine"
     assert registry.create_engine("bn", "local").name == "whisper"
     assert registry.create_engine("bn", "auto", CLOUD_CHAT).name == "chat-audio"
@@ -285,3 +286,40 @@ def test_transcript_too_long_for_the_audio_is_dropped():
     assert e.transcribe(two_s) == e.reply  # 12 words in 2 s: fast but possible
     e.reply = "To make the app full screen, you can follow these steps: 1. Open the app. " * 3
     assert e.transcribe(two_s) == ""  # an answer, not what was said
+
+
+def test_parakeet_is_the_local_engine_when_chosen(monkeypatch):
+    assert registry.resolve("en", "local", None, "parakeet").engine == "parakeet"
+    assert registry.resolve("it-IT", "auto", None, "parakeet").engine == "parakeet"
+    assert registry.resolve("en", "local").engine == "moonshine"  # default unchanged
+    assert registry.resolve("ja", "local", None, "parakeet").engine == "moonshine"  # not in v3
+    assert registry.resolve("en", "cloud", CLOUD_CHAT, "parakeet").engine == "cloud"
+    monkeypatch.setenv("SWOOPR_STT_LOCAL", "parakeet")
+    assert registry.create_engine("en", "local").name == "parakeet"
+
+
+def test_parakeet_engine_runs_the_model_on_16k_audio(monkeypatch, tmp_path):
+    import sys
+    import types
+
+    import numpy as np
+
+    from swoopr.voice.stt.parakeet import ParakeetEngine
+
+    seen = {}
+
+    class Model:
+        def recognize(self, audio, sample_rate):
+            seen["n"], seen["sr"] = len(audio), sample_rate
+            return "open Zutty"
+
+    def load_model(name, path, sess_options=None):
+        seen["name"], seen["path"] = name, path
+        return Model()
+
+    monkeypatch.setitem(sys.modules, "onnx_asr", types.SimpleNamespace(load_model=load_model))
+    monkeypatch.setenv("SWOOPR_PARAKEET_DIR", str(tmp_path / "p"))
+    e = ParakeetEngine("en")
+    assert e.transcribe(np.zeros(16000, np.float32)) == "open Zutty"
+    assert (seen["name"], seen["sr"], seen["n"]) == ("nemo-parakeet-tdt-0.6b-v3", 16000, 16000)
+    assert str(seen["path"]) == str(tmp_path / "p") and not (tmp_path / "p").exists()

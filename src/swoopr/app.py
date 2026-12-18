@@ -84,6 +84,19 @@ async def task_kind(llm: Any, text: str, current: str) -> str:
     return "new" if word.startswith("NEW") else "none" if word.startswith("NONE") else "correction"
 
 
+def corrected_goal(said: list[str]) -> str:
+    """The goal after corrections: the user's LATEST words first, the task they interrupt (and
+    the one before them) only as context. Leading with the first words made the planner redo
+    them: "Scroll left" + "Scroll right" + "Close this" scrolled left again."""
+    if len(said) == 1:
+        return said[0]
+    before = "; ".join(repr(s) for s in said[-2:-1] if s != said[0])
+    return (f"{said[-1]}\n\n(Said while you were working on {said[0]!r}"
+            + (f", after {before}" if before else "")
+            + ". Do what these latest words ask, from the screen as it is now; use the earlier "
+            "words only to understand them. Don't redo earlier steps unless asked.)")
+
+
 _MOTION_START = re.compile(
     r"\b(?:(keep|continue|start)\s+)?scroll(?:ing)?\s*(down|up)?\b(.*)", re.I)
 _CONT = re.compile(r"\b(slow(?:ly)?|keep|continu|until|all the way|through|all (?:the )?"
@@ -477,9 +490,7 @@ class SwooprApp:
                     said = [*self.said, text]  # flat: never "Earlier request: Earlier ..."
                     print(f"  correction -> {said!r}", flush=True)
                 self.said = said
-                goal = self.with_context(said[0] if len(said) == 1 else
-                                         f"{said[0]} (then the user added: "
-                                         + "; ".join(said[1:]) + ")")
+                goal = self.with_context(corrected_goal(said))
                 self.recent.append(text)
                 current = goal
                 run = asyncio.ensure_future(self._run(goal))
