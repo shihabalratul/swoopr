@@ -12,6 +12,11 @@ def test_normalize():
     assert normalize_goal("  Please, open   Firefox!! ") == "open firefox"
     assert normalize_goal("Hey can you OPEN firefox please") == "open firefox"
     assert make_key("Open X", "App") == make_key("open x", "app")
+    # speech adds sentence periods and openers that typing doesn't
+    assert normalize_goal("Good. Open the terminal.") == "open the terminal"
+    assert normalize_goal("Okay, now just scroll down a little bit.") == "scroll down a little bit"
+    assert normalize_goal("open wikipedia.org") == "open wikipedia.org"  # not a sentence end
+    assert normalize_goal("No, open the other one") == "no open the other one"  # meaning kept
 
 
 def test_record_lookup_roundtrip(tmp_path):
@@ -61,3 +66,34 @@ def test_corrupt_file_is_ignored(tmp_path):
     p = tmp_path / "r.json"
     p.write_text("{not json")
     assert ReplayCache(p).lookup("g", None) is None
+
+
+def test_key_is_the_users_words_not_the_context(tmp_path):
+    """The goal's first line is what the user said; later lines are session memory, a
+    correction note or a split note, which change every time. Keyed on all of it, a recipe
+    never matched again."""
+    c = ReplayCache(tmp_path / "r.json")
+    first = "Open the files app\n\n(Earlier in this session, oldest first...\n- [10:01] open zen)"
+    c.record(first, "app", [res(1)], {}, say="ok")
+    later = "open the files app\n\n(Earlier in this session...\n- [10:01] x\n- [10:05] y)"
+    assert c.lookup(later, "app") is not None
+    assert c.lookup("open the files app", "app") is not None
+    part = "In Chrome, search for Linux\n(This is one part of the user's request 'a, b')"
+    assert make_key(part, "c") == make_key("in chrome search for linux", "c")
+    rec = c.lookup("open the files app", "app")
+    assert rec.goal == "Open the files app"  # the session memory is not stored with it
+
+
+def test_old_context_keys_are_rekeyed_on_load(tmp_path):
+    import json
+
+    p = tmp_path / "r.json"
+    c = ReplayCache(p)
+    c.record("Open X", "app", [res(1)], {})
+    d = json.loads(p.read_text())
+    (k, v), = d.items()
+    v["goal"] = "Open X\n\n(Earlier in this conversation, newest last:\n- user: hi)"
+    v["key"] = "open x earlier in this conversation newest last: - user: hi|app"
+    p.write_text(json.dumps({v["key"]: v}))
+    c2 = ReplayCache(p)
+    assert c2.lookup("open x", "app") is not None and len(c2) == 1

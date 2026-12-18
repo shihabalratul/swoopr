@@ -265,6 +265,7 @@ class Agent:
         # Ask the user and wait for the answer (set by the app); None = hand over instead.
         self.ask_fn: Callable[[str], Awaitable[str | None]] | None = None
         self._qa: list[tuple[str, str]] = []
+        self._replay_on = True
         self._pushbacks = 0
 
     async def _emit(self, type_: str, **data: Any) -> None:
@@ -544,8 +545,11 @@ class Agent:
         return out
 
     # ------------------------------------------------------------------ run
-    async def run(self, goal: str) -> RunResult:
+    async def run(self, goal: str, *, replay: bool = True) -> RunResult:
+        """``replay=False``: neither reuse nor remember a recipe, for words that only make
+        sense at that moment (a correction: "no, not this one")."""
         t_start = time.perf_counter()
+        self._replay_on = replay
         marks = [(lg, len(lg.records)) for lg in self._ledgers()]
         res = RunResult(ok=False)
         tm = res.timings_ms
@@ -721,7 +725,7 @@ class Agent:
 
         # 1. replay
         t = time.perf_counter()
-        recipe = self.replay.lookup(goal, app)
+        recipe = self.replay.lookup(goal, app) if self._replay_on else None
         tm["replay_lookup"] = (time.perf_counter() - t) * 1000
         if recipe is not None:
             await self._emit("route", route="replay", steps=len(recipe.steps))
@@ -750,7 +754,7 @@ class Agent:
                 return
 
         # 1b. vision replay: a remembered pixel run, if the screen looks like it did then
-        if recipe is None and self.vision:
+        if recipe is None and self.vision and self._replay_on:
             vrec = self.replay.lookup(goal, app or self.target_window, vision=True)
             if vrec is not None:
                 handled = await self._vision_replay(goal, app or self.target_window, vrec,
@@ -914,6 +918,11 @@ class Agent:
             return True
         return False
 
+    def _remembers(self) -> bool:
+        """Whether this run may become a recipe: not when replay is off for it, and not when
+        the user answered a question mid-job (a replay would reuse that answer unasked)."""
+        return self._replay_on and not self._qa
+
     def _record(
         self,
         goal: str,
@@ -922,6 +931,8 @@ class Agent:
         replay_from: int | None,
         res: RunResult,
     ) -> None:
+        if not self._remembers():
+            return
         ok_steps = [r for r in history if r.ok]
         if replay_from is not None:
             rec = self.replay.patch(
@@ -1107,7 +1118,7 @@ class Agent:
     async def _record_vision(
         self, goal: str, snap: Snapshot, steps: list[StepResult], first: Image, res: RunResult
     ) -> None:
-        if not first.thumb or not steps:
+        if not first.thumb or not steps or not self._remembers():
             return
         last = self._last_frame
         if last is None:

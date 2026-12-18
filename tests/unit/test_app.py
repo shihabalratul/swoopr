@@ -40,7 +40,7 @@ class FakeAgent:
     async def warm(self):
         return {}
 
-    async def run(self, goal):
+    async def run(self, goal, replay=True):
         self.goals.append(goal)
         ok = await self.executor.confirm("Delete 3 files?") if "delete" in goal else True
         return type("R", (), {"ok": ok, "say": None, "error": None})()
@@ -143,7 +143,7 @@ async def test_silence_and_chatter_do_nothing():
 
 async def test_a_correction_mid_task_stops_it_and_continues_with_context():
     class SlowAgent(FakeAgent):
-        async def run(self, goal):
+        async def run(self, goal, replay=True):
             self.goals.append(goal)
             if goal == "update the description":
                 await asyncio.sleep(5)  # still working when the correction comes
@@ -215,7 +215,7 @@ async def test_scroll_motion_runs_until_stopped_and_speed_changes():
 
 async def test_new_task_while_busy_is_queued_not_interrupting():
     class SlowAgent(FakeAgent):
-        async def run(self, goal):
+        async def run(self, goal, replay=True):
             self.goals.append(goal.split("\n")[0])
             await asyncio.sleep(0.3)
             return type("R", (), {"ok": True, "say": None, "error": None})()

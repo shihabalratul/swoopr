@@ -12,13 +12,24 @@ from pathlib import Path
 from swoopr.config import DATA_DIR
 from swoopr.types import Step, StepResult
 
-_FILLER = re.compile(r"^(?:(?:hey|ok|okay|please|can you|could you|would you|will you|swoopr)\s+)+")
+_FILLER = re.compile(
+    r"^(?:(?:hey|ok|okay|alright|all right|good|nice|great|cool|so|and|now|just|please|"
+    r"can you|could you|would you|will you|swoopr)\s+)+"
+)
 MAX_FAILS = 2
 
 
+def command_of(goal: str) -> str:
+    """The user's own words: the goal's first line. Later lines are context added for the
+    planner (session memory, a correction note, which part of a request this is) that differs
+    on every run; a recipe keyed on them never matched again."""
+    return goal.strip().split("\n", 1)[0].strip()
+
+
 def normalize_goal(goal: str) -> str:
-    g = goal.lower().strip()
+    g = command_of(goal).lower()
     g = re.sub(r"[^\w\s'/.:@#~-]", " ", g)
+    g = re.sub(r"[.:]+(?=\s|$)", " ", g)  # sentence ends, not "wikipedia.org"
     g = re.sub(r"\s+", " ", g).strip()
     g = _FILLER.sub("", g)
     return re.sub(r"\s+(?:please|for me)$", "", g)
@@ -131,7 +142,30 @@ class ReplayCache:
                 self._data = json.loads(self.path.read_text())
             except (OSError, ValueError):
                 self._data = {}
+            if self._rekey():
+                self._save()
         return self._data
+
+    def _rekey(self) -> bool:
+        """Move recipes stored under an old context-laden key to the key of the user's words.
+        Of two that land on one key, the more used (then the newer) one stays."""
+        data, moved = self._data or {}, False
+        for old_key, d in list(data.items()):
+            try:
+                goal = command_of(d["goal"])
+                key = _key(goal, d.get("app"), bool(d.get("vision")))
+            except (KeyError, TypeError, AttributeError):
+                continue
+            if key == old_key:
+                continue
+            moved = True
+            del data[old_key]
+            d["key"], d["goal"] = key, goal
+            other = data.get(key)
+            rank = (d.get("hits", 0), d.get("created", 0.0))
+            if other is None or rank > (other.get("hits", 0), other.get("created", 0.0)):
+                data[key] = d
+        return moved
 
     def _save(self) -> None:
         try:
@@ -171,7 +205,7 @@ class ReplayCache:
         steps = [
             RecipeStep(r.step, known.get(r.step.target) if r.step.target else None) for r in results
         ]
-        rec = Recipe(key, goal, app, steps, say)
+        rec = Recipe(key, command_of(goal), app, steps, say)
         if old:
             rec.hits = old.get("hits", 0)
         self._load()[key] = rec.to_json()
@@ -220,7 +254,7 @@ class ReplayCache:
             return None  # only pure pixel/keyboard runs replay blind
         key = _key(goal, app, True)
         old = self._load().get(key)
-        rec = Recipe(key, goal, app, [RecipeStep(r.step) for r in results], say)
+        rec = Recipe(key, command_of(goal), app, [RecipeStep(r.step) for r in results], say)
         rec.vision, rec.first_thumb, rec.last_thumb, rec.size = True, first_thumb, last_thumb, size
         if old:
             rec.hits = old.get("hits", 0)

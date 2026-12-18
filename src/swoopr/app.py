@@ -537,7 +537,8 @@ class SwooprApp:
                 goal = self.with_context(corrected_goal(said))
                 self.recent.append(text)
                 current = goal
-                run = asyncio.ensure_future(self._run(goal))
+                # a correction ("no, the other one") means something only right now
+                run = asyncio.ensure_future(self._run(goal, replay=len(said) == 1))
         except asyncio.CancelledError:
             pass
         except Exception as e:  # noqa: BLE001 - the app must keep running
@@ -556,11 +557,11 @@ class SwooprApp:
                     t.cancel()
             await self._lip("idle")
 
-    async def _run(self, goal: str) -> None:
+    async def _run(self, goal: str, replay: bool = True) -> None:
         self.active = asyncio.current_task()
         self.working = goal
         try:
-            res = await self.agent.run(goal)
+            res = await self.agent.run(goal, replay=replay)
             tm = getattr(res, "timings_ms", None) or {}
             since = time.perf_counter() - getattr(self, "t_heard", time.perf_counter())
             print(f"  timings: first plan step {tm.get('plan_first_step', 0):.0f} ms, total "

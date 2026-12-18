@@ -253,6 +253,33 @@ async def test_replay_failure_demotes_and_replans(tmp_path):
     assert rec is None or rec.fails == 0  # demoted once, then patched/healed by the new run
 
 
+async def test_replay_matches_across_session_memory(tmp_path):
+    """The app adds the session so far under the user's words; it differs every time. The
+    same words later must still replay."""
+    srv, d = FakeServer(), make_desk()
+    srv.stream_scripts = [[STEP1 + STEP2 + DONE]]
+    cache = ReplayCache(tmp_path / "replay.json")
+    r1 = await make_agent(tmp_path, srv, d, replay=cache).run(
+        "Find invoices\n\n(Earlier in this session...\n- [09:00] user: open files -> done)")
+    assert r1.recorded
+    n = len(srv.requests)
+    r2 = await make_agent(tmp_path, srv, make_desk(), replay=cache).run(
+        "find invoices\n\n(Earlier in this session...\n- [09:00] a\n- [09:05] b)")
+    assert r2.ok and r2.route == "replay" and len(srv.requests) == n
+
+
+async def test_replay_off_neither_reuses_nor_records(tmp_path):
+    srv, d = FakeServer(), make_desk()
+    srv.stream_scripts = [[STEP1 + STEP2 + DONE], [STEP1 + STEP2 + DONE]]
+    cache = ReplayCache(tmp_path / "replay.json")
+    r1 = await make_agent(tmp_path, srv, d, replay=cache).run("find invoices", replay=False)
+    assert r1.ok and not r1.recorded and len(cache) == 0
+    await make_agent(tmp_path, srv, make_desk(), replay=cache).run("find invoices")
+    r3 = await make_agent(tmp_path, srv, make_desk(), replay=cache).run(
+        "find invoices", replay=False)
+    assert r3.route == "plan"  # a recipe exists but is not used
+
+
 async def test_unverified_runs_are_not_recorded(tmp_path):
     srv, d = FakeServer(), make_desk()
     srv.stream_scripts = [[line(id=1, do="click", target="e2"), DONE]]  # no expect anywhere
@@ -371,6 +398,7 @@ async def test_ask_waits_for_the_answer_and_carries_on(tmp_path):
     assert res.ok and asked == ["Which ticket type: student or regular?"]
     goal_line = srv.requests[1]["messages"][1]["content"]
     assert "Which ticket type" in goal_line and "student" in goal_line
+    assert not res.recorded  # a replay would reuse "student" without asking
 
 
 async def test_ask_without_an_answer_stops_and_hands_over(tmp_path):

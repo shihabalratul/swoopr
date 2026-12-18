@@ -76,6 +76,12 @@ same app, it replays them without calling a model. A replay in vision mode only 
 screen looks the same as the first time, and Swoopr checks that the end result looks the same
 too. If anything differs, it falls back to planning.
 
+"The same thing" means the same words, give or take punctuation and openers like "okay",
+"now" or "please". What Swoopr remembers about the session doesn't count, so "open the
+terminal" said again an hour later still matches. Two kinds of runs are never stored:
+corrections ("no, the other one"), which only mean something at that moment, and jobs where
+you answered a question partway, so a replay never reuses your answer without asking.
+
 ## Warm start
 
 At launch Swoopr opens the screen stream, its input devices and the model connection in advance,
