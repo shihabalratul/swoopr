@@ -63,7 +63,7 @@ async def test_keeps_listening_and_only_commands_reach_the_agent():
     await app.task
     assert [g.split("\n")[0] for g in ag.goals] == [
         "open files", "minimize this window", "open the downloads folder"]
-    assert "Earlier in this conversation" in ag.goals[1] and "open files" in ag.goals[1]
+    assert "Earlier in this session" in ag.goals[1] and "open files" in ag.goals[1]
     assert "minimize" not in " ".join(dec.asked)  # "Swoopr, ..." skips the decision model
     assert ov.lips[0] == "listen" and ov.lips[-1] == "idle"
 
@@ -270,3 +270,32 @@ def test_addressee_prompt_separates_mentioned_from_addressed():
 
     p = ADDRESSEE_PROMPT
     assert "MENTIONED" in p and "OTHER AI assistants" in p and "ABOUT Swoopr" in p
+
+
+async def test_memory_keeps_two_hours_in_full_and_summarises_older():
+    import time as _t
+
+    class Summariser:
+        async def complete(self, msgs, max_tokens=3):
+            assert "open GitHub in Zen" in msgs[-1]["content"]
+            return "Earlier the user opened GitHub in Zen Browser."
+
+    app = SwooprApp(FakeAgent(), FakeVoice(None), FakeOverlay(), decider=Summariser())
+    long_goal = "write to Marco that " + "the slides are ready " * 20
+    now = _t.time()
+    app.history = [(now - 3 * 3600, "user: open GitHub in Zen -> done: opened"),
+                   (now - 600, f"user: {long_goal} -> done: sent")]
+    await app._fold_old()
+    assert app.summary == "Earlier the user opened GitHub in Zen Browser."
+    assert len(app.history) == 1  # folded into the summary
+    ctx = app.with_context("send it again")
+    assert ctx.startswith("send it again")
+    assert long_goal in ctx  # kept in full, not cut to 160 characters
+    assert "opened GitHub in Zen Browser" in ctx and "already done" in ctx.lower()
+
+
+async def test_memory_records_each_finished_task_in_full():
+    app = SwooprApp(FakeAgent(), FakeVoice(None), FakeOverlay(), decider=Decider())
+    goal = "open the report and " + "check every table " * 15
+    await app._run(goal)
+    assert len(app.history) == 1 and goal in app.history[0][1]

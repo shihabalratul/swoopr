@@ -50,7 +50,11 @@ anything you can use yourself. Nothing is written for one particular app.
   whichever answers first.
 - Simple commands (open an app or a website, scroll, go back) skip the model entirely and happen
   at once.
-- Swoopr remembers your last few requests, so "now send it" or "not that one" make sense.
+- Swoopr remembers what you asked during the session: the last two hours word for word, anything
+  older as a short summary. So "now send it", "not that one" or "the same file as before" make
+  sense. It is cleared when Swoopr quits.
+- On every step the planner sees every step of the task so far and the whole window it works in
+  (up to `SWOOPR_SCREEN_NODES` elements, 800 by default), not just the top of a long page.
 - If you pause mid-sentence ("go to the..."), Swoopr waits for the rest instead of acting on
   half a sentence. A correction while it works ("no, the other one") changes the current task;
   a new request ("also open my mail") waits until the current one is done, and "okay" or "yes"

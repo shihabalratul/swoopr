@@ -97,6 +97,15 @@ def corrected_goal(said: list[str]) -> str:
             "words only to understand them. Don't redo earlier steps unless asked.)")
 
 
+MEMORY_FULL_S = 2 * 3600  # owner's choice: the last two hours word for word
+SUMMARY_PROMPT = (
+    "You keep the memory of a computer assistant's session. Merge the summary so far and the "
+    "older commands into one short summary (at most 8 lines): what the user asked for and what "
+    "happened. Keep names of apps, files, websites, people and any details the user gave. "
+    "Output only the summary."
+)
+
+
 _MOTION_START = re.compile(
     r"\b(?:(keep|continue|start)\s+)?scroll(?:ing)?\s*(down|up)?\b(.*)", re.I)
 _CONT = re.compile(r"\b(slow(?:ly)?|keep|continu|until|all the way|through|all (?:the )?"
@@ -311,7 +320,11 @@ class SwooprApp:
             decider = getattr(agent, "planner_llm", None) or getattr(agent, "executor_llm", None)
         self.decider = decider
         self.recent: list[str] = []
-        self.history: list[str] = []
+        # The session's conversation: (time, "user: <words> -> done: <outcome>"). The last
+        # MEMORY_FULL_S seconds stay word for word; older entries fold into self.summary.
+        self.history: list[tuple[float, str]] = []
+        self.summary = ""
+        self._folding = False
         self.queue: list[str] = []
         self.said: list[str] = []  # the user's own words for the current task (+ corrections)
         self._fragment: tuple[str, float] | None = None  # an unfinished sentence
@@ -353,12 +366,39 @@ class SwooprApp:
         eng.hints = list(dict.fromkeys(n for n in names if n))
 
     def with_context(self, text: str) -> str:
-        """The conversation so far, so follow-ups ("now send it", "why didn't you write it?")
-        refer to what came before."""
-        if not self.history:
+        """The session so far, so follow-ups ("now send it", "the same file") make sense: the
+        last two hours word for word, anything older as a summary. Marked as already done so
+        the planner reads it as context, never as more to do."""
+        if not self.history and not self.summary:
             return text
-        lines = "\n".join(f"- {h}" for h in self.history[-5:])
-        return f"{text}\n\n(Earlier in this conversation, newest last:\n{lines})"
+        parts = []
+        if self.summary:
+            parts.append(f"Summary of earlier: {self.summary}")
+        parts += [f"- [{time.strftime('%H:%M', time.localtime(t))}] {h}" for t, h in self.history]
+        return (f"{text}\n\n(Earlier in this session, oldest first. All of it is already done: "
+                "use it only to understand what the user refers to; never redo it.\n"
+                + "\n".join(parts) + ")")
+
+    async def _fold_old(self) -> None:
+        """Fold conversation older than MEMORY_FULL_S into the summary (one model call). On any
+        error the entries stay as they are: nothing is dropped."""
+        cut = time.time() - MEMORY_FULL_S
+        old = [h for t, h in self.history if t < cut]
+        if not old or self._folding or self.decider is None:
+            return
+        self._folding = True
+        try:
+            msgs = [{"role": "system", "content": SUMMARY_PROMPT},
+                    {"role": "user", "content": (f"Summary so far: {self.summary or '(none)'}\n"
+                                                 "Older commands:\n" + "\n".join(old))}]
+            out = (await asyncio.wait_for(self.decider.complete(msgs, max_tokens=500), 30)).strip()
+            if out:
+                self.summary = out
+                self.history = [(t, h) for t, h in self.history if t >= cut]
+        except Exception as e:  # noqa: BLE001 - memory must never break the app
+            print(f"  (memory summary failed: {type(e).__name__})", flush=True)
+        finally:
+            self._folding = False
 
     def state(self) -> str:
         """What Swoopr is doing / just did, for the "is this for me?" decision."""
@@ -523,9 +563,10 @@ class SwooprApp:
                   f"{tm.get('total', 0):.0f} ms, heard->done {since * 1000:.0f} ms", flush=True)
             print(f"  {'done' if res.ok else 'FAILED'}: {res.say or res.error or ''}", flush=True)
             self.last = (goal, res.ok, (res.say or res.error or "")[:120], time.monotonic())
-            outcome = (res.say or res.error or "")[:160]
-            self.history.append(f"user: {goal.split(chr(10))[0][:160]} -> "
-                                f"{'done' if res.ok else 'failed'}: {outcome}")
+            outcome = (res.say or res.error or "")[:600]
+            self.history.append((time.time(), f"user: {goal.split(chr(10))[0][:1000]} -> "
+                                              f"{'done' if res.ok else 'failed'}: {outcome}"))
+            asyncio.ensure_future(self._fold_old())
         finally:
             self.working = None
             gate = getattr(self.agent.executor, "gate", None)

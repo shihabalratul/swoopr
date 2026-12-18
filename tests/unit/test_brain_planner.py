@@ -94,3 +94,30 @@ def test_parse_line_variants():
     assert parse_line('{"id":"x"}') is None
     s = parse_line('{"id":1,"do":"launch","app":"firefox","risk":"high","extra":1}')
     assert s.app == "firefox" and s.risk == "high"
+
+
+def test_history_shows_every_step_of_a_long_task():
+    from swoopr.brain.planner import format_history
+    from swoopr.types import Step, StepResult
+
+    hist = [StepResult(step=Step(id=i, do="type", target=f"e{i}", text=f"field {i} " * 10), ok=True)
+            for i in range(1, 41)]
+    out = format_history(hist)
+    assert out.splitlines()[0].startswith("#1 ") and len(out.splitlines()) == 40
+    assert "field 1 field 1 field 1 field 1 field 1" in out  # values not cut to 40 characters
+
+
+async def test_a_plain_sentence_answer_is_said_not_dropped(tmp_path):
+    # Asked "summarize this page", models sometimes answer in prose instead of NDJSON.
+    srv = FakeServer()
+    srv.stream_scripts = [list("The page covers two Linux updates:\nFedora 44 and kernel 7.3.")]
+    out = await collect(Planner(srv.llm(tmp_path)).plan("summarize this page", SNAP))
+    assert len(out) == 1 and isinstance(out[0], Done)
+    assert out[0].say == "The page covers two Linux updates: Fedora 44 and kernel 7.3."
+
+
+async def test_prose_next_to_steps_is_still_ignored(tmp_path):
+    srv = FakeServer()
+    srv.stream_scripts = [list("Sure, here is the plan:\n" + line(id=1, do="click", target="e1"))]
+    out = await collect(Planner(srv.llm(tmp_path)).plan("g", SNAP))
+    assert [type(x) for x in out] == [Step]

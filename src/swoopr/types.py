@@ -67,8 +67,9 @@ class Snapshot:
                 return e
         return None
 
-    def to_prompt(self, max_chars: int = 6000) -> str:
-        """Token-lean one-line-per-node format (docs/research/03-brain.md §3.1)."""
+    def to_prompt(self, max_chars: int = 60000) -> str:
+        """Token-lean one-line-per-node format (docs/research/03-brain.md §3.1). The default fits
+        a whole 800-element web page (~33,000 characters); the planner gets all of it."""
         head = f'app={self.app or "?"} win="{self.window or ""}"'
         if self.focused:
             head += f" focus={self.focused}"
@@ -76,9 +77,9 @@ class Snapshot:
         for e in self.elements:
             s = "  " * min(e.depth, 6) + f"{e.id} {e.role}"
             if e.name:
-                s += f' "{e.name[:60]}"'
+                s += f' "{e.name[:150]}"'
             if e.text and e.text != e.name:
-                s += f' ="{e.text[:40]}"'
+                s += f' ="{e.text[:150]}"'
             flags = sorted(e.states & _SHOWN_STATES)
             if flags:
                 s += " [" + "] [".join(flags) + "]"

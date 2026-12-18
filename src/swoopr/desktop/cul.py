@@ -74,6 +74,32 @@ def _notches(lines: int) -> int:
     return n if lines >= 0 else -n
 
 
+def screen_nodes() -> int:
+    """How many accessibility elements to read per look (``SWOOPR_SCREEN_NODES``, default 800).
+    On a Ryzen 7 4700U each extra element costs ~1 ms: 400 ~0.5 s, 800 ~0.9 s, 2000 ~2.1 s."""
+    try:
+        return max(50, int(os.environ.get("SWOOPR_SCREEN_NODES", "800")))
+    except ValueError:
+        return 800
+
+
+def _read_spill(payload: dict) -> None:
+    """A big tree (a web page) does not fit in the reply: the helper sends the first ~80 nodes
+    and writes all of them to a file. Use the whole tree, not just the top of the page."""
+    spill = payload.get("accessibility_tree_spill")
+    path = spill.get("path") if isinstance(spill, dict) else None
+    if not path:
+        return
+    try:
+        with open(path, encoding="utf-8") as f:
+            nodes = json.load(f)
+    except (OSError, ValueError) as e:
+        log.debug("could not read the spilled tree %s: %r", path, e)
+        return
+    if isinstance(nodes, list) and len(nodes) > len(payload.get("accessibility_tree") or []):
+        payload["accessibility_tree"] = nodes
+
+
 class CulDesktop:
     def __init__(self, bin_path: str | None = None, *, interactive_only: bool = True) -> None:
         self.bin_path = bin_path or find_cul_bin()
@@ -257,10 +283,11 @@ class CulDesktop:
         return snap
 
     async def snapshot(
-        self, scope: Scope = "focused_window", *, max_nodes: int = 400, window: str | None = None,
+        self, scope: Scope = "focused_window", *, max_nodes: int | None = None,
+        window: str | None = None,
     ) -> Snapshot:
         async with self._lock:
-            return await self._snapshot_locked(scope, max_nodes, window)
+            return await self._snapshot_locked(scope, max_nodes or screen_nodes(), window)
 
     async def activate(self, window: str) -> ActionResult:
         """Best effort: CUL activate_window when the helper offers it, else AT-SPI grab_focus."""
@@ -293,6 +320,7 @@ class CulDesktop:
             "max_tree_bytes": 32000,
         }
         payload, _, _ = await self._call("get_app_state", args)
+        _read_spill(payload)
         ms = (time.perf_counter() - t0) * 1000
         if payload.get("accessibility_error") and not payload.get("accessibility_tree"):
             self.ready_blockers = list((payload.get("readiness") or {}).get("blockers") or [])

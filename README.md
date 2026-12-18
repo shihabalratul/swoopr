@@ -127,6 +127,7 @@ Every setting lives in `~/.config/swoopr/.env` (or `.env` in the working directo
 | `SWOOPR_CAPTURE` | `auto`, `screencast` (silent stream, approve once), `portal` | `auto` |
 | `SWOOPR_POINTER` / `SWOOPR_KEYBOARD` | `auto` (Swoopr's own virtual mouse + keyboard, no extensions) or `cul` | `auto` |
 | `SWOOPR_OVERLAY` | `1` shows the strip and marks, `0` hides them | `1` |
+| `SWOOPR_SCREEN_NODES` | How many screen elements Swoopr reads each time it looks. More = sees more of long pages and forms, but each look is slower (~1 ms per element: 400 ≈ 0.5 s, 800 ≈ 0.9 s, 2000 ≈ 2.1 s) | `800` |
 | `SWOOPR_HOTKEY` | Talk shortcut (GNOME) | `<Super>slash` |
 | `SWOOPR_CONFIG_DIR` | Where settings and the one-time screen-share approval live | `~/.config/swoopr` |
 

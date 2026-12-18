@@ -243,3 +243,30 @@ async def test_typing_into_a_field_falls_back_to_click_and_own_keyboard():
     d._act, d._own_keyboard = act, own_kb
     r = await d.type("hello", into="e5")
     assert r.ok and calls == [("type_text", "e5"), ("click", "e5"), ("kbd", "hello")]
+
+
+async def test_snapshot_reads_the_whole_tree_when_the_helper_spills_it_to_a_file(tmp_path, monkeypatch):
+    # A big web page: the helper returns only the first nodes inline, the rest in a file.
+    import json as _json
+
+    big = TREE + [{"index": i, "parent_index": 0, "depth": 1, "role": "push button", "name": f"Field {i}",
+                   "states": ["enabled"], "actions": ["click"]} for i in range(3, 300)]
+    f = tmp_path / "tree.json"
+    f.write_text(_json.dumps(big))
+    spilled = {**state("cul-1", TREE[:2]), "accessibility_tree_truncated": True,
+               "accessibility_tree_spill": {"path": str(f), "node_count": len(big), "inline_node_count": 2}}
+    d = Scripted({"focused_window": [{"focused_window": {"window_id": 7}}], "get_app_state": [spilled],
+                  "click": [{"ok": True}]})
+    monkeypatch.delenv("SWOOPR_SCREEN_NODES", raising=False)
+    snap = await d.snapshot()
+    assert len(snap.elements) == 300  # not just the 2 inline nodes
+    assert d.calls[1][1]["max_nodes"] == 800  # the default screen budget
+    await d.click(next(e.id for e in snap.elements if e.name == "Field 250"))
+    assert d.calls[-1][1]["element_index"] == 250
+
+
+async def test_screen_budget_is_a_setting(monkeypatch):
+    monkeypatch.setenv("SWOOPR_SCREEN_NODES", "1500")
+    d = Scripted({"focused_window": [{"focused_window": {"window_id": 7}}], "get_app_state": [state("cul-1")]})
+    await d.snapshot()
+    assert d.calls[1][1]["max_nodes"] == 1500

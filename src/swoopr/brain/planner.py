@@ -78,7 +78,8 @@ Never click just to focus before scrolling or typing; scroll where the content i
 )
 
 
-def format_history(history: list[StepResult], limit: int = 12) -> str:
+def format_history(history: list[StepResult], limit: int = 300) -> str:
+    """Every step of the task so far (a long task must not forget its early steps)."""
     out = []
     for n, r in enumerate(history[-limit:], start=max(1, len(history) - limit + 1)):
         s = r.step
@@ -91,9 +92,9 @@ def format_history(history: list[StepResult], limit: int = 12) -> str:
             if s.x2 is not None and s.y2 is not None:
                 bits.append(f"to ({s.x2},{s.y2})")
         if s.text:
-            bits.append(json.dumps(s.text[:40]))
+            bits.append(json.dumps(s.text[:200]))
         if not r.ok and r.detail:
-            bits.append(f"-- {r.detail[:120]}")
+            bits.append(f"-- {r.detail[:300]}")
         out.append(" ".join(bits))
     return "\n".join(out)
 
@@ -152,6 +153,12 @@ def build_messages(
         {"role": "system", "content": system},
         {"role": "user", "content": content},
     ]
+
+
+def _keep_prose(line: str, prose: list[str]) -> None:
+    t = line.strip()
+    if t and not t.startswith("{") and not _FENCE.match(t):
+        prose.append(t)
 
 
 _FENCE = re.compile(r"^```[a-z]*\s*$|^```$")
@@ -219,6 +226,7 @@ class Planner:
         n = 0
         buf = ""
         finished = False
+        prose: list[str] = []  # lines that are not steps (an answer written as sentences)
         stream = self.llm.stream(messages, self.max_tokens)
         try:
             async for chunk in stream:
@@ -229,6 +237,7 @@ class Planner:
                     line, buf = buf.split("\n", 1)
                     item = self._handle(line)
                     if item is None:
+                        _keep_prose(line, prose)
                         continue
                     yield item
                     if isinstance(item, Done):
@@ -241,6 +250,10 @@ class Planner:
             item = None if finished else self._handle(buf)  # trailing line without newline
             if item is not None and n < max_steps:
                 yield item
+            elif item is None and not finished and n == 0:
+                _keep_prose(buf, prose)
+                if prose:  # answered in sentences, no steps: say it instead of dropping it
+                    yield Done(say=" ".join(prose)[:800])
         finally:
             await stream.aclose()  # closes the HTTP request when cancelled early
 
