@@ -16,7 +16,7 @@ How fast and how accurately different models choose Swoopr's **next action**, an
 - **Prompt:** Swoopr's real planner prompt. Only the first step is graded. Clicking a field
   before typing into it counts as right.
 - **Models** were reached through OpenRouter. Times run from sending the request to the first
-  complete step, measured from Italy on a home connection.
+  complete step, over a home internet connection.
 
 ## Models without thinking (3 runs × 25 cases)
 
